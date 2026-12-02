@@ -27,6 +27,8 @@ const (
 	// ConfigVersionType and ConfigStateType are the JWS typ of the two acts.
 	ConfigVersionType = "authfi-agent-config+jwt"
 	ConfigStateType   = "authfi-agent-config-state+jwt"
+	// RegistryStateType is the JWS typ of a registry act: one version of a prompt, skill or tool approved, retired or revoked.
+	RegistryStateType = "authfi-registry-state+jwt"
 	// ConfigKeyUse is the use a custody certificate states for the key that signs these acts.
 	ConfigKeyUse = "agent_config"
 

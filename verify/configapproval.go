@@ -71,6 +71,8 @@ func actDigest(typ string, claims map[string]any) ([32]byte, error) {
 		kind = "version\n"
 	case ConfigStateType:
 		kind = "state\n"
+	case RegistryStateType:
+		kind = "registry\n"
 	default:
 		return [32]byte{}, fmt.Errorf("typ %q is not an agent configuration act", typ)
 	}

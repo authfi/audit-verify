@@ -23,6 +23,9 @@ type act struct {
 	ver, floor int64
 	hosts      map[string]bool // host tools, as name NUL sha256
 
+	// registry
+	rkind, rname, rdigest, status, origin string
+
 	// state
 	scope      string
 	seq        int64
@@ -107,7 +110,7 @@ func readAct(token, wantTyp, tenant string, o ConfigOptions, now time.Time) (*ac
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
 	wantV := int64(configVersionClaims)
-	if wantTyp == ConfigStateType {
+	if wantTyp == ConfigStateType || wantTyp == RegistryStateType {
 		wantV = configStateClaims
 	}
 	if v, ok := claimInt(claims, "v"); !ok || v != wantV {
@@ -145,9 +148,12 @@ func readAct(token, wantTyp, tenant string, o ConfigOptions, now time.Time) (*ac
 		}
 	}
 
-	if wantTyp == ConfigVersionType {
+	switch wantTyp {
+	case ConfigVersionType:
 		problems = append(problems, readVersionClaims(a, claims)...)
-	} else {
+	case RegistryStateType:
+		problems = append(problems, readRegistryClaims(a, claims)...)
+	default:
 		problems = append(problems, readStateClaims(a, claims)...)
 	}
 	return a, problems

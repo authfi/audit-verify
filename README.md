@@ -34,6 +34,19 @@ The command exits `0` when the bundle passes, `1` when it fails and `2` when it 
 holds governed MCP tool calls it also prints how many decision receipts verified and how many are missing, and
 any receipt that fails exits `1`.
 
+## Check a prompt, skill or tool against the signed registry
+
+Download the registry bundle from the console, pin the root, and give the file you want to check:
+
+```sh
+authfi-audit-verify registry --bundle registry.json --root roots/authfi-root-ca-r1.pem --file prompt.txt
+```
+
+It checks every registry act (signature under a key whose certificate chains to the root, the people's approvals,
+numbering with no gaps) and prints each version's status. With `--file` it looks up the sha-256 of the file: exit `0`
+only when the bytes are a version the registry approved and has not revoked. A status only goes up (approved,
+retired, revoked): an old approval filed again cannot bring a retired or revoked version back.
+
 ## What each check tells you
 
 | Check | What it catches |

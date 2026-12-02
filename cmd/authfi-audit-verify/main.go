@@ -3,6 +3,7 @@
 //
 //	authfi-audit-verify --bundle proof.json [--root authfi-root.pem] [--heads saved-heads.ndjson]
 //	authfi-audit-verify config --bundle config.json --root authfi-root.pem [--tape proof.json]
+//	authfi-audit-verify registry --bundle registry.json --root authfi-root.pem [--file prompt.txt]
 //	authfi-audit-verify access --bundle access.json [--root authfi-root.pem] [--heads saved-tree-heads.ndjson]
 //
 // It checks the chain, the signed heads and, when the tape carries them, the gateway's decision receipts and
@@ -10,7 +11,8 @@
 // does not verify, is missing or does not belong to its call included), and 2 when it could not run.
 //
 // The config command checks a tenant's approved agent configuration: see verify.VerifyConfig. The access command
-// checks a tenant's entries in the access transparency log: see verify.VerifyAccessLog.
+// checks a tenant's entries in the access transparency log: see verify.VerifyAccessLog. The registry command checks a tenant's signed
+// prompt, skill and tool registry and looks a file up by its sha-256: see verify.VerifyRegistry.
 package main
 
 import (
@@ -29,6 +31,9 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "config" {
 		os.Exit(runConfigCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "registry" {
+		os.Exit(runRegistryCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "access" {
 		os.Exit(runAccessCommand(os.Args[2:], os.Stdout, os.Stderr))
