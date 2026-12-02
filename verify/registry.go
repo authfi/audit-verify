@@ -1,7 +1,9 @@
 package verify
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 	"regexp"
@@ -52,10 +54,46 @@ type RegistryRow struct {
 	Token string `json:"token"`
 }
 
-// RegistryBundle is every registry act a tenant holds.
+// RegistryHeadRow is the signed head of one entry: the newest act's seq and a hash of every act of the entry, countersigned by the same key chain as
+// the acts. It is what makes a dropped tail visible: a bundle with the revoking act cut off no longer reaches the head, or no longer hashes to it.
+type RegistryHeadRow struct {
+	Entry string `json:"entry"`
+	Token string `json:"token"`
+}
+
+// RegistryBundle is every registry act a tenant holds, and a signed head for each entry.
 type RegistryBundle struct {
-	Tenant string        `json:"tenant"`
-	Acts   []RegistryRow `json:"acts"`
+	Tenant string            `json:"tenant"`
+	Acts   []RegistryRow     `json:"acts"`
+	Heads  []RegistryHeadRow `json:"heads"`
+}
+
+// RegistryOptions are what the person checking brings.
+type RegistryOptions struct {
+	// Root is the pinned trust anchor. Required.
+	Root *x509.CertPool
+	// Tenant is the tenant the bundle must be for. Required: a valid bundle of another tenant under the same root is refused.
+	Tenant string
+	// Now is the verifier's clock; zero means the time of the call.
+	Now time.Time
+	// MaxAge, when set, refuses a bundle whose oldest head was countersigned longer ago than this.
+	MaxAge time.Duration
+}
+
+// RegistryHeadType is the JWS typ of a registry head. A head is signed by the tenant's agent_config key like an act.
+const RegistryHeadType = "authfi-registry-head+jwt"
+
+const registryHeadDomain = "authfi-registry-head-v1\n"
+
+// ActsHash is the hash a head states over an entry's acts: sha-256 of the domain, then each token and a newline, in seq order.
+func ActsHash(tokens []string) string {
+	h := sha256.New()
+	h.Write([]byte(registryHeadDomain))
+	for _, t := range tokens {
+		h.Write([]byte(t))
+		h.Write([]byte("\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // RegistryVersion is what the valid acts say of one version.
@@ -80,6 +118,8 @@ type RegistryReport struct {
 	// Acts is the tokens read; Valid passed every check.
 	Acts, Valid int
 	Versions    []RegistryVersion
+	// OldestHead is when the oldest head was countersigned; zero when none verified.
+	OldestHead time.Time
 	Failures    []string
 	Notes       []string
 }
@@ -131,7 +171,12 @@ func readRegistryClaims(a *act, claims map[string]any) []string {
 	if src, _ := claimString(claims, "source"); src != "" && !registryDigestRe.MatchString(src) {
 		add("source is not a lowercase hex sha-256")
 	}
-	if need, _ := claims["second_required"].(bool); need {
+	// second_required is always stated and always a boolean: a string, or no field at all, is never read as false.
+	need, isBool := claims["second_required"].(bool)
+	switch {
+	case !isBool:
+		add("second_required is missing or is not true or false")
+	case need:
 		second, _ := claimString(claims, "second_approver")
 		if second == "" || a.persons() < 2 {
 			add("the act says it needs a second person and does not have one")
@@ -147,7 +192,8 @@ func readRegistryClaims(a *act, claims map[string]any) []string {
 }
 
 // VerifyRegistry checks every act of b against the pinned root and resolves what each version is.
-func VerifyRegistry(b RegistryBundle, o ConfigOptions) RegistryReport {
+func VerifyRegistry(b RegistryBundle, ro RegistryOptions) RegistryReport {
+	o := ConfigOptions{Root: ro.Root, Now: ro.Now}
 	r := RegistryReport{Tenant: b.Tenant, Acts: len(b.Acts)}
 	now := o.Now
 	if now.IsZero() {
@@ -157,13 +203,17 @@ func VerifyRegistry(b RegistryBundle, o ConfigOptions) RegistryReport {
 	switch {
 	case b.Tenant == "":
 		fail("the bundle names no tenant")
+	case ro.Tenant == "":
+		fail("no tenant was asked for, so any tenant's bundle would pass")
+	case b.Tenant != ro.Tenant:
+		fail("the bundle is for tenant %q, not %q", b.Tenant, ro.Tenant)
 	case o.Root == nil:
 		fail("no root was given, so nothing says whose key signed")
+	case len(b.Acts) == 0:
+		fail("the bundle holds no acts: an empty registry is not a registry that was checked")
 	default:
-		if len(b.Acts) == 0 {
-			r.Notes = append(r.Notes, "the bundle holds no acts, so there is nothing to check")
-		}
 		verifyRegistryActs(b, o, now, &r, fail)
+		verifyRegistryHeads(b, o, ro.MaxAge, now, &r, fail)
 	}
 	r.OK = len(r.Failures) == 0
 	return r
@@ -257,4 +307,112 @@ func (r RegistryReport) Locate(content []byte) (digest string, found []RegistryV
 		}
 	}
 	return digest, found
+}
+
+// verifyRegistryHeads checks that every entry has a signed head, that the head's key chain is the acts' and that the bundle reaches it: its newest act
+// is the head's seq and the acts hash to the head's hash. Without this a bundle with its last acts cut off (the revocation) passes clean.
+func verifyRegistryHeads(b RegistryBundle, o ConfigOptions, maxAge time.Duration, now time.Time, r *RegistryReport, fail func(string, ...any)) {
+	byEntry := map[string][]RegistryRow{}
+	for _, row := range b.Acts {
+		byEntry[row.Entry] = append(byEntry[row.Entry], row)
+	}
+	heads := map[string]RegistryHeadRow{}
+	for _, h := range b.Heads {
+		if _, dup := heads[h.Entry]; dup {
+			fail("entry %s has two heads", h.Entry)
+			continue
+		}
+		heads[h.Entry] = h
+	}
+	for entry := range heads {
+		if _, ok := byEntry[entry]; !ok {
+			fail("a head names entry %s, which has no act in the bundle", entry)
+		}
+	}
+	for _, entry := range sortedKeysSeen(byEntry) {
+		h, ok := heads[entry]
+		if !ok {
+			fail("entry %s has no signed head, so a dropped tail cannot be seen", entry)
+			continue
+		}
+		rows := byEntry[entry]
+		sort.SliceStable(rows, func(i, j int) bool { return rows[i].Seq < rows[j].Seq })
+		seq, hash, at, err := readRegistryHead(h.Token, b.Tenant, entry, o, now)
+		if err != nil {
+			fail("head of %s: %v", entry, err)
+			continue
+		}
+		if newest := rows[len(rows)-1].Seq; newest != seq {
+			fail("head of %s is at seq %d, the bundle's newest act is seq %d: acts are missing from the bundle", entry, seq, newest)
+			continue
+		}
+		tokens := make([]string, len(rows))
+		for i, row := range rows {
+			tokens[i] = row.Token
+		}
+		if ActsHash(tokens) != hash {
+			fail("head of %s does not match the acts in the bundle", entry)
+			continue
+		}
+		if maxAge > 0 && now.Sub(at) > maxAge {
+			fail("head of %s was countersigned %s ago, more than the %s allowed", entry, now.Sub(at).Round(time.Second), maxAge)
+		}
+		if r.OldestHead.IsZero() || at.Before(r.OldestHead) {
+			r.OldestHead = at
+		}
+	}
+}
+
+// readRegistryHead reads one head after its signature holds under a key whose certificate chains to the pinned root at the time it says it was signed.
+func readRegistryHead(token, tenant, entry string, o ConfigOptions, now time.Time) (seq int64, actsHash string, at time.Time, err error) {
+	jws, err := splitJWS(token)
+	if err != nil {
+		return 0, "", time.Time{}, err
+	}
+	if alg, _ := claimString(jws.header, "alg"); alg != "EdDSA" {
+		return 0, "", time.Time{}, fmt.Errorf("signed with %q; only EdDSA is accepted", alg)
+	}
+	if typ, _ := claimString(jws.header, "typ"); typ != RegistryHeadType {
+		return 0, "", time.Time{}, fmt.Errorf("its typ is %q, expected %q", typ, RegistryHeadType)
+	}
+	if _, has := jws.header["crit"]; has {
+		return 0, "", time.Time{}, fmt.Errorf("its header lists critical extensions this verifier does not know")
+	}
+	claims, err := strictObject(jws.payload)
+	if err != nil {
+		return 0, "", time.Time{}, fmt.Errorf("its payload %w", err)
+	}
+	signedAt, ok := claimInt(claims, "approved_at")
+	if !ok || signedAt <= 0 {
+		return 0, "", time.Time{}, fmt.Errorf("it says when it was signed with no usable time")
+	}
+	at = time.Unix(signedAt, 0)
+	if at.After(now.Add(configClockSkew)) {
+		return 0, "", time.Time{}, fmt.Errorf("it was signed in the future, so its key cannot be judged")
+	}
+	pub, err := proveActKey(jws.header, tenant, at, o.Root)
+	if err != nil {
+		return 0, "", time.Time{}, err
+	}
+	if !ed25519.Verify(pub, []byte(jws.signingInput), jws.sig) {
+		return 0, "", time.Time{}, fmt.Errorf("its signature does not verify under its key")
+	}
+	if v, ok := claimInt(claims, "v"); !ok || v != 1 {
+		return 0, "", time.Time{}, fmt.Errorf("its claims are version %v, this verifier reads version 1", claims["v"])
+	}
+	if tid, _ := claimString(claims, "tid"); tid != tenant {
+		return 0, "", time.Time{}, fmt.Errorf("it is for tenant %q, not this bundle's tenant", tid)
+	}
+	if e, _ := claimString(claims, "entry"); e != entry {
+		return 0, "", time.Time{}, fmt.Errorf("it is for entry %q, not %q", e, entry)
+	}
+	seq, ok = claimInt(claims, "seq")
+	if !ok || seq < 1 {
+		return 0, "", time.Time{}, fmt.Errorf("seq is not a sequence number")
+	}
+	actsHash, _ = claimString(claims, "acts_hash")
+	if !registryDigestRe.MatchString(actsHash) {
+		return 0, "", time.Time{}, fmt.Errorf("acts_hash is not a lowercase hex sha-256")
+	}
+	return seq, actsHash, at, nil
 }
