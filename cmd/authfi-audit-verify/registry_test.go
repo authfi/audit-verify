@@ -145,3 +145,12 @@ func TestFinishExitCodes(t *testing.T) {
 		}
 	}
 }
+
+// A negative --max-age is refused before any file is read, with its own message (a flag such as -1h typed by mistake would otherwise read as "no limit").
+func TestRegistryCommandNegativeMaxAgeIsAUsageError(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := runRegistryCommand([]string{"--bundle", "b.json", "--root", "r.pem", "--tenant", "t", "--max-age", "-1h"}, &out, &errb)
+	if code != exitUsage || !strings.Contains(errb.String(), "--max-age cannot be negative") {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+}

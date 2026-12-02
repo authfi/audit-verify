@@ -45,8 +45,14 @@ authfi-audit-verify registry --bundle registry.json --root roots/authfi-root-ca-
 It checks every registry act (signature under a key whose certificate chains to the root, the people's approvals, numbering
 with no gaps, a second person where the act says one is needed), and that each entry has a **signed head** that the bundle
 reaches: the head states the newest act's position and a hash of every act of the entry, so a bundle with its last acts
-cut off (a revocation, say) is refused. `--max-age` also refuses a head signed longer ago than that. `--tenant` is required:
-a valid bundle of another tenant is refused. A bundle with no acts fails.
+cut off (a revocation, say) is refused. `--max-age` also refuses a head signed longer ago than that. **`--max-age` defaults to
+unlimited**: without it, an old bundle with an old head still passes, because a head proves the bundle was complete when the head was signed,
+not that nothing happened since. Set it (for example `--max-age 24h`) whenever you rely on the answer. `--tenant` is required: a valid bundle
+of another tenant is refused. A bundle with no acts fails.
+
+A head covers the entries the bundle holds. **Dropping a whole entry** (its acts and its head together) is not seen from the bundle alone, because
+nothing in it says which entries should exist. It is caught only when you give `--file`: a prompt that the bundle no longer names is not found and
+exits `1`, instead of passing unchecked.
 
 With `--file` it looks up the sha-256 of the file. A status only goes up (approved, retired, revoked): an old approval
 filed again cannot bring a retired or revoked version back. `--file ""` is a usage error, not a run with no lookup.
