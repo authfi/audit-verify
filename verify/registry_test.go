@@ -216,7 +216,7 @@ func TestRegistryTheBundleCannotRenumberAnAct(t *testing.T) {
 	r := &regActs{w: w}
 	r.add(w.regClaims(regEntry, 1, 1, "approved", promptText), actOpts{}, w.alice.signer())
 	r.add(w.regClaims(regEntry, 5, 1, "retired", promptText), actOpts{}, w.alice.signer()) // the token says seq 5
-	r.rows[1].Seq = 2                                                                       // the bundle says 2
+	r.rows[1].Seq = 2                                                                      // the bundle says 2
 	regFailure(t, r.verify(), "carries seq 5, the bundle says 2")
 }
 

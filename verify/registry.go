@@ -120,8 +120,8 @@ type RegistryReport struct {
 	Versions    []RegistryVersion
 	// OldestHead is when the oldest head was countersigned; zero when none verified.
 	OldestHead time.Time
-	Failures    []string
-	Notes       []string
+	Failures   []string
+	Notes      []string
 }
 
 // readRegistryClaims reads the claims of a registry act into a.
