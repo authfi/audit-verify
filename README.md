@@ -34,6 +34,36 @@ The command exits `0` when the bundle passes, `1` when it fails and `2` when it 
 holds governed MCP tool calls it also prints how many decision receipts verified and how many are missing, and
 any receipt that fails exits `1`.
 
+## Check a prompt, skill or tool against the signed registry
+
+Download the registry bundle from the console, pin the root, name your tenant, and give the file you want to check:
+
+```sh
+authfi-audit-verify registry --bundle registry.json --root roots/authfi-root-ca-r1.pem --tenant <tenant id> --file prompt.txt --max-age 24h
+```
+
+It checks every registry act (signature under a key whose certificate chains to the root, the people's approvals, numbering
+with no gaps, a second person where the act says one is needed), and that each entry has a **signed head** that the bundle
+reaches: the head states the newest act's position and a hash of every act of the entry, so a bundle with its last acts
+cut off (a revocation, say) is refused. `--max-age` also refuses a head signed longer ago than that. **`--max-age` defaults to
+unlimited**: without it, an old bundle with an old head still passes, because a head proves the bundle was complete when the head was signed,
+not that nothing happened since. Set it (for example `--max-age 24h`) whenever you rely on the answer. `--tenant` is required: a valid bundle
+of another tenant is refused. A bundle with no acts fails.
+
+A head covers the entries the bundle holds. **Dropping a whole entry** (its acts and its head together) is not seen from the bundle alone, because
+nothing in it says which entries should exist. It is caught only when you give `--file`: a prompt that the bundle no longer names is not found and
+exits `1`, instead of passing unchecked.
+
+With `--file` it looks up the sha-256 of the file. A status only goes up (approved, retired, revoked): an old approval
+filed again cannot bring a retired or revoked version back. `--file ""` is a usage error, not a run with no lookup.
+
+| Exit | Meaning |
+|---|---|
+| `0` | the registry verified; with `--file`, the bytes are an approved version |
+| `1` | a check failed; or with `--file` the bytes are in no valid act, or name a revoked version |
+| `2` | the command could not run: a missing or empty flag, or a file that cannot be read |
+| `3` | the registry verified and `--file` names a retired version and no approved one: it is not approved now |
+
 ## What each check tells you
 
 | Check | What it catches |

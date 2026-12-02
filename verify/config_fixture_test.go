@@ -265,6 +265,9 @@ func testDigest(typ string, claims map[string]any) [32]byte {
 	if typ == ConfigStateType {
 		prefix = "authfi-agent-config-approval-v1:state\n"
 	}
+	if typ == RegistryStateType {
+		prefix = "authfi-agent-config-approval-v1:registry\n"
+	}
 	return sha256.Sum256(append([]byte(prefix), bytes.TrimSuffix(buf.Bytes(), []byte("\n"))...))
 }
 
