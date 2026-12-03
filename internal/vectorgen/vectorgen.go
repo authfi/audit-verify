@@ -62,6 +62,9 @@ func (s signer) jws(claims map[string]any) string {
 type spec struct {
 	action, actor, resource string
 	meta                    map[string]any
+	// v2 chains the entry under hash version 2, which covers outcome; otherwise it is hash version 1 and outcome is not carried.
+	v2      bool
+	outcome string
 }
 
 // tape is one window of the tape before it is chained and signed.
@@ -84,7 +87,18 @@ func newTape() *tape {
 
 func (t *tape) filler(n int) {
 	for i := 0; i < n; i++ {
-		t.specs = append(t.specs, spec{"user.login", "user:alice", "user:alice", map[string]any{"ip": "192.0.2.1"}})
+		t.specs = append(t.specs, spec{action: "user.login", actor: "user:alice", resource: "user:alice", meta: map[string]any{"ip": "192.0.2.1"}})
+	}
+}
+
+// outcomes cycles the words the tape records, so a version 2 vector has an outcome worth changing.
+var outcomes = []string{"success", "refused", "success", "denied", "failed", "observed"}
+
+// fillerV2 adds n entries chained under hash version 2, each with an outcome.
+func (t *tape) fillerV2(n int) {
+	for i := 0; i < n; i++ {
+		t.specs = append(t.specs, spec{action: "user.login", actor: "user:alice", resource: "user:alice",
+			meta: map[string]any{"ip": "192.0.2.1"}, v2: true, outcome: outcomes[i%len(outcomes)]})
 	}
 }
 
@@ -104,11 +118,11 @@ func (t *tape) governed() int {
 	decB := rc(map[string]any{"rid": "rcpt-B", "ph": "decision", "req": "req-B", "verdict": "deny", "agent": "agent-1", "tool": "wire_money"})
 	first := len(t.specs)
 	t.specs = append(t.specs,
-		spec{verify.ActionDecisionReceipt, "agent:agent-1", "mcp_tool:send_email", map[string]any{"receipt": decA}},
-		spec{verify.ActionToolCall, "agent:agent-1", "mcp_tool:send_email", map[string]any{
+		spec{action: verify.ActionDecisionReceipt, actor: "agent:agent-1", resource: "mcp_tool:send_email", meta: map[string]any{"receipt": decA}},
+		spec{action: verify.ActionToolCall, actor: "agent:agent-1", resource: "mcp_tool:send_email", meta: map[string]any{
 			"decision": "allow", "request_id": "req-A", "receipt_id": "rcpt-A", "outcome": "ok", "receipt": outA}},
-		spec{verify.ActionDecisionReceipt, "agent:agent-1", "mcp_tool:wire_money", map[string]any{"receipt": decB}},
-		spec{verify.ActionToolCall, "agent:agent-1", "mcp_tool:wire_money", map[string]any{
+		spec{action: verify.ActionDecisionReceipt, actor: "agent:agent-1", resource: "mcp_tool:wire_money", meta: map[string]any{"receipt": decB}},
+		spec{action: verify.ActionToolCall, actor: "agent:agent-1", resource: "mcp_tool:wire_money", meta: map[string]any{
 			"decision": "deny", "request_id": "req-B", "receipt_id": "rcpt-B"}},
 	)
 	return first
@@ -117,6 +131,7 @@ func (t *tape) governed() int {
 // bundle chains the entries and signs a head over the last one.
 func (t *tape) bundle() verify.Bundle {
 	prev := ""
+	format := verify.Format
 	entries := make([]verify.Entry, 0, len(t.specs))
 	for i, s := range t.specs {
 		meta, _ := json.Marshal(s.meta)
@@ -124,7 +139,13 @@ func (t *tape) bundle() verify.Bundle {
 		at := base.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
 		e := verify.Entry{Seq: seq, PrevHash: prev, ID: "vec-" + strconv.FormatInt(seq, 10), Actor: s.actor, Action: s.action,
 			Resource: s.resource, RecordedAt: at, Metadata: string(meta)}
-		e.EntryHash = verify.EntryHash(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, meta)
+		if s.v2 {
+			format = verify.FormatV2
+			e.HashVersion, e.Outcome = verify.HashV2, s.outcome
+			e.EntryHash = verify.EntryHashV2(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, meta, s.outcome)
+		} else {
+			e.EntryHash = verify.EntryHash(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, meta)
+		}
 		prev = e.EntryHash
 		entries = append(entries, e)
 	}
@@ -134,7 +155,7 @@ func (t *tape) bundle() verify.Bundle {
 	if h.KeyID == "" {
 		h.KeyID = t.head.kid
 	}
-	b := verify.Bundle{Format: verify.Format, TenantID: Tenant, Entries: entries,
+	b := verify.Bundle{Format: format, TenantID: Tenant, Entries: entries,
 		Keys: []verify.Key{t.head.key(), t.receipt.key()}, Heads: []verify.Head{h}}
 	if t.mutate != nil {
 		t.mutate(&b)
@@ -208,7 +229,40 @@ func Files() map[string][]byte {
 	add(vectors.Vector{ID: "R2", Kind: "receipt", Expect: fail("receipt_signature", "its signature does not verify under key"),
 		Why: "the last bytes of a decision receipt's signature are changed and the chain and head are rebuilt over the damaged entry"}, t.bundle())
 
-	manifest := vectors.Manifest{Format: vectors.Format, VerifierMin: "1.3.0", At: At.Format(time.RFC3339), Vectors: vs}
+	// Hash version 2 covers an entry's outcome. T3 is a chain wholly in version 2, T4 a chain that switches from version 1 to
+	// version 2, T5 an outcome changed on a version 2 entry, T6 a version 1 entry after the switch, T7 a version 2 entry in a bundle
+	// that says it holds only version 1.
+	t = newTape()
+	t.fillerV2(6)
+	add(vectors.Vector{ID: "T3", Kind: "tape", Expect: pass,
+		Why: "a window of hash version 2 entries, outcomes included in each hash, covered by a signed head"}, t.bundle())
+
+	t = newTape()
+	t.filler(3)
+	t.fillerV2(4)
+	add(vectors.Vector{ID: "T4", Kind: "tape", Expect: pass,
+		Why: "a chain that switches from hash version 1 to version 2 and never goes back, covered by a signed head"}, t.bundle())
+
+	t = newTape()
+	t.fillerV2(6)
+	t.mutate = func(b *verify.Bundle) { b.Entries[3].Outcome = "success" }
+	add(vectors.Vector{ID: "T5", Kind: "tape", Expect: fail("outcome_changed", "the entry or its outcome was altered after it was hashed"),
+		Why: "the outcome of a hash version 2 entry is changed from denied to success after the chain was made"}, t.bundle())
+
+	t = newTape()
+	t.filler(2)
+	t.fillerV2(2)
+	t.filler(2)
+	add(vectors.Vector{ID: "T6", Kind: "tape", Expect: fail("hash_downgrade", "uses hash version 1 after version 2 began"),
+		Why: "two hash version 1 entries follow the first version 2 entry, each correctly hashed and linked"}, t.bundle())
+
+	t = newTape()
+	t.fillerV2(3)
+	t.mutate = func(b *verify.Bundle) { b.Format = verify.Format }
+	add(vectors.Vector{ID: "T7", Kind: "tape", Expect: fail("hash_version_format", "but the bundle's format is"),
+		Why: "a version 2 entry in a bundle that says it holds only version 1 entries"}, t.bundle())
+
+	manifest := vectors.Manifest{Format: vectors.Format, VerifierMin: "1.4.0", At: At.Format(time.RFC3339), Vectors: vs}
 	out, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		panic(err)
