@@ -108,3 +108,34 @@ func TestTheVersionTagSeparatesTheTwoHashes(t *testing.T) {
 		t.Fatal("the outcome is not in the version 2 hash")
 	}
 }
+
+// A version 2 entry's hashed bytes cannot be re-presented as a version 1 entry: the version tag moved into the previous
+// hash, and the outcome into the metadata, would hash the same, so the fields that could carry them are refused.
+func TestAVersion2EntryCannotBePresentedAsVersion1(t *testing.T) {
+	v2 := chainOf(2)[0]
+	forged := Entry{Seq: 1, ID: v2.ID, Actor: v2.Actor, Action: v2.Action, Resource: v2.Resource, RecordedAt: v2.RecordedAt,
+		PrevHash: "v2", Metadata: v2.Metadata + "" + "success", EntryHash: v2.EntryHash}
+	if EntryHash(forged.PrevHash, forged.ID, forged.Actor, forged.Action, forged.Resource, forged.RecordedAt, []byte(forged.Metadata)) != v2.EntryHash {
+		t.Fatal("the premise failed: the two readings no longer hash alike")
+	}
+	b := bundleOf(t, Format, []Entry{forged})
+	wantFailure(t, Verify(b, Options{}), "holds the unit separator byte")
+}
+
+func TestFieldsThatCouldBeReadAsOthersAreRefused(t *testing.T) {
+	for name, edit := range map[string]func(*Entry){
+		"separator in actor":    func(e *Entry) { e.Actor = "ab" },
+		"separator in resource": func(e *Entry) { e.Resource = "r" },
+		"separator in metadata": func(e *Entry) { e.Metadata = "{}x" },
+		"short previous hash":   func(e *Entry) { e.PrevHash = "abc" },
+		"upper case hash":       func(e *Entry) { e.PrevHash = strings.Repeat("A", 64) },
+		"outcome with a digit":  func(e *Entry) { e.Outcome = "refused1" },
+	} {
+		b := bundleOf(t, FormatV2, chainOf(2, 2))
+		edit(&b.Entries[1])
+		r := Verify(b, Options{})
+		if r.OK {
+			t.Errorf("%s: passed", name)
+		}
+	}
+}

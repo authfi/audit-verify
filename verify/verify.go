@@ -36,6 +36,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -370,6 +371,10 @@ func Verify(b Bundle, o Options) Report {
 // entry is the switch, and a version 1 entry after it is a downgrade. A bundle in the version 1 format holds no
 // version 2 entry.
 func checkEntryHash(e Entry, format string, switchedAt *int64, r *Report, fail func(string, ...any)) {
+	if err := hashInputsAreUnambiguous(e); err != nil {
+		fail("position %d: %v", e.Seq, err)
+		return
+	}
 	switch e.version() {
 	case HashV1:
 		r.V1Entries++
@@ -395,6 +400,41 @@ func checkEntryHash(e Entry, format string, switchedAt *int64, r *Report, fail f
 	default:
 		fail("position %d names hash version %d, which this verifier does not know", e.Seq, e.HashVersion)
 	}
+}
+
+// hashInputsAreUnambiguous refuses an entry whose fields could be read as other fields once joined by the unit separator:
+// a field holding the separator byte, a previous hash that is not 64 lowercase hex digits (or empty, for the first entry of
+// a chain), or an outcome outside lowercase letters and underscores. Without it, a version 2 entry's bytes could be
+// presented as a version 1 entry with the version tag and the outcome moved into other fields.
+func hashInputsAreUnambiguous(e Entry) error {
+	for name, v := range map[string]string{"id": e.ID, "actor": e.Actor, "action": e.Action, "resource": e.Resource,
+		"recorded_at": e.RecordedAt, "metadata": e.Metadata, "outcome": e.Outcome} {
+		if strings.ContainsRune(v, 0x1f) {
+			return fmt.Errorf("the %s holds the unit separator byte, which the hash uses between fields", name)
+		}
+	}
+	if e.PrevHash != "" && !isHash(e.PrevHash) {
+		return fmt.Errorf("the previous hash is not 64 lowercase hex digits")
+	}
+	for _, c := range e.Outcome {
+		if (c < 'a' || c > 'z') && c != '_' {
+			return fmt.Errorf("the outcome is not lowercase letters and underscores")
+		}
+	}
+	return nil
+}
+
+// isHash reports whether s is a SHA-256 digest in lowercase hex.
+func isHash(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // shouldReach reports whether b should contain the saved head: it was asked to reach that position, or it
