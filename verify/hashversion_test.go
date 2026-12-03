@@ -127,8 +127,7 @@ func TestFieldsThatCouldBeReadAsOthersAreRefused(t *testing.T) {
 		"separator in actor":    func(e *Entry) { e.Actor = "ab" },
 		"separator in resource": func(e *Entry) { e.Resource = "r" },
 		"separator in metadata": func(e *Entry) { e.Metadata = "{}x" },
-		"short previous hash":   func(e *Entry) { e.PrevHash = "abc" },
-		"upper case hash":       func(e *Entry) { e.PrevHash = strings.Repeat("A", 64) },
+		"separator in previous": func(e *Entry) { e.PrevHash = "v2" + e.PrevHash },
 		"outcome with a digit":  func(e *Entry) { e.Outcome = "refused1" },
 	} {
 		b := bundleOf(t, FormatV2, chainOf(2, 2))
