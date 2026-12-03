@@ -6,6 +6,14 @@ All notable changes to this verifier. It follows [Semantic Versioning](https://s
 
 ### Added
 
+- Hash version 2, which covers an entry's outcome. An entry names its version in `hash_version` (absent is 1) and
+  carries `outcome`; version 2 hashes `"v2"`, the version 1 fields in their order, then the outcome. Versions never
+  decrease along a tape, so a version 1 entry after the first version 2 entry is refused, and an unknown version is
+  refused. A bundle holding any version 2 entry says `authfi.audit.proof.v2`; version 1 bundles are unchanged and
+  still read by every verifier. The report gains `V1Entries` and `V2Entries`. `verify.EntryHashV2` is the new hash.
+  Test vectors T3 to T7: a version 2 window, a chain that switches versions, a changed outcome, a refused
+  downgrade, and a version 2 entry in a version 1 bundle. The manifest's `verifier_min` is 1.4.0.
+
 - Access transparency. `authfi-audit-verify access` and `verify.VerifyAccessLog` check a project's entries in its
   region's access transparency log, an RFC 9162 Merkle tree of every privileged act. Each entry's leaf hash, the
   project's numbered chain of entries, each inclusion proof against the signed tree head, the head's

@@ -1,0 +1,110 @@
+package verify
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// chainOf builds a chain whose entries use the given hash versions, in order, linked to each other. A version 2 entry carries
+// an outcome from outcomes, cycled.
+func chainOf(versions ...int) []Entry {
+	words := []string{"success", "refused", "denied", "failed", "observed"}
+	prev := ""
+	out := make([]Entry, 0, len(versions))
+	for i, v := range versions {
+		seq := int64(i + 1)
+		e := Entry{Seq: seq, PrevHash: prev, ID: "id-" + strconv.FormatInt(seq, 10), Actor: "alice", Action: "access.refused",
+			Resource: "user:alice", RecordedAt: "2026-10-30T10:00:00.123456Z", Metadata: `{"ip": "10.0.0.1"}`}
+		if v == HashV2 {
+			e.HashVersion, e.Outcome = HashV2, words[i%len(words)]
+			e.EntryHash = EntryHashV2(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata), e.Outcome)
+		} else {
+			e.EntryHash = EntryHash(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata))
+		}
+		prev = e.EntryHash
+		out = append(out, e)
+	}
+	return out
+}
+
+func bundleOf(t *testing.T, format string, entries []Entry) Bundle {
+	t.Helper()
+	s := newSigner(t)
+	last := entries[len(entries)-1]
+	return Bundle{Format: format, TenantID: testTenant, Entries: entries, Heads: []Head{s.head(testTenant, last.Seq, last.EntryHash)}, Keys: []Key{s.key()}}
+}
+
+func TestAVersion2ChainVerifiesAndCountsItsEntries(t *testing.T) {
+	r := Verify(bundleOf(t, FormatV2, chainOf(2, 2, 2, 2)), Options{})
+	if !r.OK || r.V2Entries != 4 || r.V1Entries != 0 {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
+func TestAMixedChainVerifiesAndSaysWhereTheOutcomeStartsToCount(t *testing.T) {
+	r := Verify(bundleOf(t, FormatV2, chainOf(1, 1, 2, 2, 2)), Options{})
+	if !r.OK || r.V1Entries != 2 || r.V2Entries != 3 {
+		t.Fatalf("report = %+v", r)
+	}
+	if !strings.Contains(strings.Join(r.Notes, "\n"), "covered by the hash only from position 3") {
+		t.Errorf("notes = %q, want the switch position", r.Notes)
+	}
+}
+
+func TestAVersion1ChainStillVerifiesAndSaysItsOutcomeIsNotCovered(t *testing.T) {
+	r := Verify(bundleOf(t, Format, chainOf(1, 1, 1)), Options{})
+	if !r.OK || r.V1Entries != 3 || !strings.Contains(strings.Join(r.Notes, "\n"), "does not cover an entry's outcome") {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
+// The outcome of a version 2 entry is in its hash: changing it is found, and so is changing it on a mixed chain.
+func TestChangingAVersion2OutcomeIsFound(t *testing.T) {
+	for name, versions := range map[string][]int{"all v2": {2, 2, 2, 2}, "mixed": {1, 2, 2, 2}} {
+		b := bundleOf(t, FormatV2, chainOf(versions...))
+		b.Entries[2].Outcome = "success"
+		wantFailure(t, Verify(b, Options{}), "the entry or its outcome was altered")
+		_ = name
+	}
+}
+
+// Removing the outcome, or giving a version 1 entry one, does not pass a version 2 hash.
+func TestAVersion2EntryWithoutItsOutcomeFails(t *testing.T) {
+	b := bundleOf(t, FormatV2, chainOf(2, 2, 2))
+	b.Entries[1].Outcome = ""
+	wantFailure(t, Verify(b, Options{}), "the entry or its outcome was altered")
+}
+
+// A version 1 entry after the switch is a downgrade, even when it is correctly hashed and linked.
+func TestAVersion1EntryAfterTheSwitchIsRefused(t *testing.T) {
+	wantFailure(t, Verify(bundleOf(t, FormatV2, chainOf(1, 2, 1)), Options{}), "uses hash version 1 after version 2 began at position 2")
+}
+
+// Relabelling a version 2 entry as version 1 does not hide an edit: the version 1 recompute differs from its stored hash.
+func TestRelabellingAVersion2EntryAsVersion1IsFound(t *testing.T) {
+	b := bundleOf(t, FormatV2, chainOf(1, 2, 2))
+	b.Entries[2].HashVersion = 0
+	wantFailure(t, Verify(b, Options{}), "the entry was changed")
+}
+
+func TestAnUnknownHashVersionIsRefused(t *testing.T) {
+	b := bundleOf(t, FormatV2, chainOf(2, 2))
+	b.Entries[1].HashVersion = 3
+	wantFailure(t, Verify(b, Options{}), "names hash version 3")
+}
+
+func TestAVersion2EntryInAVersion1BundleIsRefused(t *testing.T) {
+	wantFailure(t, Verify(bundleOf(t, Format, chainOf(2, 2)), Options{}), "but the bundle's format is")
+}
+
+func TestTheVersionTagSeparatesTheTwoHashes(t *testing.T) {
+	a := EntryHash("p", "i", "a", "b", "c", "t", []byte("{}"))
+	b := EntryHashV2("p", "i", "a", "b", "c", "t", []byte("{}"), "")
+	if a == b {
+		t.Fatal("a version 1 and a version 2 hash of the same fields are equal")
+	}
+	if EntryHashV2("p", "i", "a", "b", "c", "t", []byte("{}"), "refused") == b {
+		t.Fatal("the outcome is not in the version 2 hash")
+	}
+}
