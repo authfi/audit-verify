@@ -138,3 +138,51 @@ func TestFieldsThatCouldBeReadAsOthersAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// Each hashed field is checked for the separator byte on its own: dropping the check for any one of them lets that field carry
+// the version tag or the outcome of another reading. The edit is made to an entry whose hash was computed over the edited
+// bytes, so the hash alone would pass it.
+func TestEveryHashedFieldRefusesTheSeparatorByte(t *testing.T) {
+	const sep = ""
+	for name, edit := range map[string]func(*Entry){
+		"previous hash": func(e *Entry) { e.PrevHash = "v2" + sep + e.PrevHash },
+		"id":            func(e *Entry) { e.ID += sep + "x" },
+		"actor":         func(e *Entry) { e.Actor += sep },
+		"action":        func(e *Entry) { e.Action += sep },
+		"resource":      func(e *Entry) { e.Resource += sep + "r" },
+		"recorded_at":   func(e *Entry) { e.RecordedAt += sep },
+		"metadata":      func(e *Entry) { e.Metadata += sep + "success" },
+	} {
+		for _, version := range []int{1, 2} {
+			chain := chainOf(version)
+			e := chain[0]
+			edit(&e)
+			if version == 2 {
+				e.EntryHash = EntryHashV2(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata), e.Outcome)
+			} else {
+				e.EntryHash = EntryHash(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata))
+			}
+			format := Format
+			if version == 2 {
+				format = FormatV2
+			}
+			r := Verify(bundleOf(t, format, []Entry{e}), Options{})
+			if r.OK {
+				t.Errorf("%s (version %d): an entry holding the separator byte passed", name, version)
+				continue
+			}
+			wantFailure(t, r, "holds the unit separator byte")
+		}
+	}
+}
+
+// An outcome outside lowercase letters and underscores is refused even when its hash was computed over it.
+func TestAnOutcomeOutsideItsCharsetIsRefused(t *testing.T) {
+	for _, outcome := range []string{"Refused", "refused1", "re fused", "refused-", "é", "refused
+"} {
+		e := chainOf(2)[0]
+		e.Outcome = outcome
+		e.EntryHash = EntryHashV2(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata), e.Outcome)
+		wantFailure(t, Verify(bundleOf(t, FormatV2, []Entry{e}), Options{}), "outcome is not lowercase letters and underscores")
+	}
+}
