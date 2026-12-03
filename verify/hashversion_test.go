@@ -178,8 +178,7 @@ func TestEveryHashedFieldRefusesTheSeparatorByte(t *testing.T) {
 
 // An outcome outside lowercase letters and underscores is refused even when its hash was computed over it.
 func TestAnOutcomeOutsideItsCharsetIsRefused(t *testing.T) {
-	for _, outcome := range []string{"Refused", "refused1", "re fused", "refused-", "é", "refused
-"} {
+	for _, outcome := range []string{"Refused", "refused1", "re fused", "refused-", "é", "refused\n"} {
 		e := chainOf(2)[0]
 		e.Outcome = outcome
 		e.EntryHash = EntryHashV2(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata), e.Outcome)
