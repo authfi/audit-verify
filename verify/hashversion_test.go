@@ -84,7 +84,7 @@ func TestAVersion1EntryAfterTheSwitchIsRefused(t *testing.T) {
 // Relabelling a version 2 entry as version 1 does not hide an edit: the version 1 recompute differs from its stored hash.
 func TestRelabellingAVersion2EntryAsVersion1IsFound(t *testing.T) {
 	b := bundleOf(t, FormatV2, chainOf(1, 2, 2))
-	b.Entries[2].HashVersion = 0
+	b.Entries[1].HashVersion = 0
 	wantFailure(t, Verify(b, Options{}), "the entry was changed")
 }
 
