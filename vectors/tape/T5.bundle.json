@@ -1,0 +1,111 @@
+{
+  "format": "authfi.audit.proof.v2",
+  "tenant_id": "00000000-0000-4000-8000-00000000a4e1",
+  "entries": [
+    {
+      "seq": 1,
+      "prev_hash": "",
+      "entry_hash": "a63dd330c7bd69e6bdcb4c5c95b6cf2fc3e4d63b47c0afd2bb3f735b4128477a",
+      "id": "vec-1",
+      "actor": "user:alice",
+      "action": "user.login",
+      "resource": "user:alice",
+      "recorded_at": "2026-11-01T12:00:00Z",
+      "metadata": "{\"ip\":\"192.0.2.1\"}",
+      "hash_version": 2,
+      "outcome": "success"
+    },
+    {
+      "seq": 2,
+      "prev_hash": "a63dd330c7bd69e6bdcb4c5c95b6cf2fc3e4d63b47c0afd2bb3f735b4128477a",
+      "entry_hash": "1117b9470d6c9e79ffb7372308067807d46b21fdbb75f19accdfbab7fe7dccd7",
+      "id": "vec-2",
+      "actor": "user:alice",
+      "action": "user.login",
+      "resource": "user:alice",
+      "recorded_at": "2026-11-01T12:00:01Z",
+      "metadata": "{\"ip\":\"192.0.2.1\"}",
+      "hash_version": 2,
+      "outcome": "refused"
+    },
+    {
+      "seq": 3,
+      "prev_hash": "1117b9470d6c9e79ffb7372308067807d46b21fdbb75f19accdfbab7fe7dccd7",
+      "entry_hash": "c1421f770e72d63df50d5fd2bd8ce86986a57633f10e0fb43cf3fcb5c76123aa",
+      "id": "vec-3",
+      "actor": "user:alice",
+      "action": "user.login",
+      "resource": "user:alice",
+      "recorded_at": "2026-11-01T12:00:02Z",
+      "metadata": "{\"ip\":\"192.0.2.1\"}",
+      "hash_version": 2,
+      "outcome": "success"
+    },
+    {
+      "seq": 4,
+      "prev_hash": "c1421f770e72d63df50d5fd2bd8ce86986a57633f10e0fb43cf3fcb5c76123aa",
+      "entry_hash": "77c548a8a83fa95a5c9b478b9cef696d9dc3a8b800265763e48f5089ed2a499b",
+      "id": "vec-4",
+      "actor": "user:alice",
+      "action": "user.login",
+      "resource": "user:alice",
+      "recorded_at": "2026-11-01T12:00:03Z",
+      "metadata": "{\"ip\":\"192.0.2.1\"}",
+      "hash_version": 2,
+      "outcome": "success"
+    },
+    {
+      "seq": 5,
+      "prev_hash": "77c548a8a83fa95a5c9b478b9cef696d9dc3a8b800265763e48f5089ed2a499b",
+      "entry_hash": "240ac5b500b8de45676cbb21f5f48af30244e823f63a3ecd4bcfb24d95a7c052",
+      "id": "vec-5",
+      "actor": "user:alice",
+      "action": "user.login",
+      "resource": "user:alice",
+      "recorded_at": "2026-11-01T12:00:04Z",
+      "metadata": "{\"ip\":\"192.0.2.1\"}",
+      "hash_version": 2,
+      "outcome": "failed"
+    },
+    {
+      "seq": 6,
+      "prev_hash": "240ac5b500b8de45676cbb21f5f48af30244e823f63a3ecd4bcfb24d95a7c052",
+      "entry_hash": "0d0d8979eac8982fff75d33da5a8d2f8b97650cffcb04627beb4684197f16424",
+      "id": "vec-6",
+      "actor": "user:alice",
+      "action": "user.login",
+      "resource": "user:alice",
+      "recorded_at": "2026-11-01T12:00:05Z",
+      "metadata": "{\"ip\":\"192.0.2.1\"}",
+      "hash_version": 2,
+      "outcome": "observed"
+    }
+  ],
+  "heads": [
+    {
+      "seq": 6,
+      "entry_hash": "0d0d8979eac8982fff75d33da5a8d2f8b97650cffcb04627beb4684197f16424",
+      "key_id": "vector-head-1",
+      "algorithm": "Ed25519",
+      "signature": "XNTapKWQWftQxOOBhtsDJowzMNabV7A0kGZMYFvC-qUnfUbMuJG900iG1k_9Nd7KHC4xrDs1YIQKgOEqXvvUBw"
+    }
+  ],
+  "keys": [
+    {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "kid": "vector-head-1",
+      "x": "PuBlg1W7FcgmQTyLS7ovH0ALTPfk5cn5VGwT-oKp2pg",
+      "status": "active",
+      "use": "audit_head"
+    },
+    {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "kid": "vector-receipt-1",
+      "x": "vP7zreaOLcDuk_LFtdggUTexvpEz7IWAD_em6VDw6-8",
+      "status": "active",
+      "use": "receipt"
+    }
+  ]
+}
