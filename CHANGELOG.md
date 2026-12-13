@@ -6,6 +6,12 @@ All notable changes to this verifier. It follows [Semantic Versioning](https://s
 
 ### Added
 
+- Receipts signed by a delegated key. A gateway may sign receipts with a short-lived key that the tenant's receipt key vouches for in a
+  delegation (typ `authfi-receipt-delegation+jwt`), instead of asking the key service for every signature. The receipt's header names the key
+  in `kid` and carries the delegation in `dlg`. The verifier checks the delegation under a receipt key of the bundle, that it names this
+  tenant and exactly this key, that its window is at most 20 minutes, that it was not withdrawn (`revoked_delegations` in the bundle), and that
+  the receipt was issued inside the window, allowing two minutes of clock difference. A receipt with no `dlg` is checked as before. Vectors R3
+  to R11; the manifest's `verifier_min` is 1.5.0.
 - Hash version 2, which covers an entry's outcome. An entry names its version in `hash_version` (absent is 1) and
   carries `outcome`; version 2 hashes `"v2"`, the version 1 fields in their order, then the outcome. Versions never
   decrease along a tape, so a version 1 entry after the first version 2 entry is refused, and an unknown version is

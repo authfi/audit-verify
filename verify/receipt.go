@@ -84,12 +84,14 @@ type receiptHeader struct {
 	Alg  string          `json:"alg"`
 	Typ  string          `json:"typ"`
 	Kid  string          `json:"kid"`
+	Dlg  string          `json:"dlg,omitempty"`
 	Crit json.RawMessage `json:"crit"`
 }
 
-// parseReceipt checks one compact receipt: its header, its signature under a receipt key of the bundle, and
-// that it is version 1 and for this tenant. The payload is read only after the signature holds.
-func parseReceipt(compact, tenant string, keys []Key) (claims, Key, error) {
+// parseReceipt checks one compact receipt: its header, its signature under a receipt key of the bundle (or, when it carries a delegation, under the
+// delegated key that key vouches for, inside the delegation's window), and that it is version 1 and for this tenant. The payload is read only after
+// the signature holds. The key it returns is the tenant's receipt key, the one the root's certificate covers, whichever signed.
+func parseReceipt(compact, tenant string, keys []Key, revoked []RevokedDelegation) (claims, Key, error) {
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
 		return claims{}, Key{}, fmt.Errorf("it is not a compact JWS")
@@ -111,13 +113,22 @@ func parseReceipt(compact, tenant string, keys []Key) (claims, Key, error) {
 	if len(h.Crit) != 0 {
 		return claims{}, Key{}, fmt.Errorf("its header lists critical extensions this verifier does not know")
 	}
-	k, err := keyFor(keys, h.Kid, UseReceipt, "a receipt")
-	if err != nil {
-		return claims{}, Key{}, err
-	}
-	pub, err := publicKey(k)
-	if err != nil {
-		return claims{}, Key{}, err
+	var k Key
+	var pub ed25519.PublicKey
+	var dlg *delegate
+	if h.Dlg != "" {
+		d, derr := checkDelegation(h.Dlg, h.Kid, tenant, keys, revoked)
+		if derr != nil {
+			return claims{}, Key{}, derr
+		}
+		k, pub, dlg = d.parent, d.pub, &d
+	} else {
+		if k, err = keyFor(keys, h.Kid, UseReceipt, "a receipt"); err != nil {
+			return claims{}, Key{}, err
+		}
+		if pub, err = publicKey(k); err != nil {
+			return claims{}, Key{}, err
+		}
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
@@ -143,6 +154,8 @@ func parseReceipt(compact, tenant string, keys []Key) (claims, Key, error) {
 		return claims{}, Key{}, fmt.Errorf("it has no receipt id")
 	case c.IAT <= 0:
 		return claims{}, Key{}, fmt.Errorf("it says when it was issued with no usable time")
+	case dlg != nil && !dlg.within(c.IAT):
+		return claims{}, Key{}, fmt.Errorf("it was issued outside the window of the delegation that vouches for its key")
 	}
 	return c, k, nil
 }
@@ -256,7 +269,7 @@ func checkReceipts(b Bundle, r *Report, fail func(string, ...any), used usedKeys
 			fail("position %d: the receipt member is not a receipt", e.Seq)
 			continue
 		}
-		c, k, err := parseReceipt(compact, b.TenantID, b.Keys)
+		c, k, err := parseReceipt(compact, b.TenantID, b.Keys, b.RevokedDelegations)
 		if err != nil {
 			fail("position %d: the receipt: %v", e.Seq, err)
 			continue
