@@ -145,6 +145,8 @@ type Bundle struct {
 	Entries        []Entry `json:"entries"`
 	Heads          []Head  `json:"heads"`
 	Keys           []Key   `json:"keys"`
+	// RevokedDelegations are the receipt delegations the key service withdrew before their end. A receipt under one is refused.
+	RevokedDelegations []RevokedDelegation `json:"revoked_delegations,omitempty"`
 	// Notes are what the maker of the bundle could not include, such as a key set it failed to read. Verify
 	// repeats them in its report so the person checking sees why a key is missing.
 	Notes []string `json:"notes,omitempty"`

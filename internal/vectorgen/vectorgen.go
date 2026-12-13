@@ -59,6 +59,18 @@ func (s signer) jws(claims map[string]any) string {
 	return in + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(s.priv, []byte(in)))
 }
 
+// dlgSpec makes a tape's receipts signed by a delegated key. Each field is the way one vector breaks the delegation; the zero value is a good one.
+type dlgSpec struct {
+	from, to   time.Duration // the window, from the tape's base time; zero means a good window around the receipts
+	tenant     string        // the tenant the delegation names; empty is the tape's
+	typ        string        // the delegation's typ; empty is the right one
+	signedBy   *signer       // who signs the delegation; nil is the tenant's receipt key
+	jti        string
+	revoked    bool
+	otherKid   bool // the receipt's header names a key other than the one the delegation is for
+	keyIDWrong bool // the delegation's dkid is not the id of the key it names
+}
+
 type spec struct {
 	action, actor, resource string
 	meta                    map[string]any
@@ -74,6 +86,7 @@ type tape struct {
 	headSigner    signer // who signs the head
 	specs         []spec
 	mutate        func(*verify.Bundle)
+	dlg           *dlgSpec
 }
 
 func newTape() *tape {
@@ -111,7 +124,7 @@ func (t *tape) governed() int {
 		for k, v := range over {
 			m[k] = v
 		}
-		return t.receipt.jws(m)
+		return t.sign(m)
 	}
 	decA := rc(map[string]any{"rid": "rcpt-A", "ph": "decision", "req": "req-A", "verdict": "allow", "agent": "agent-1", "tool": "send_email"})
 	outA := rc(map[string]any{"rid": "rcpt-A-out", "ph": "outcome", "drid": "rcpt-A", "req": "req-A", "agent": "agent-1", "tool": "send_email", "out": "ok"})
@@ -126,6 +139,50 @@ func (t *tape) governed() int {
 			"decision": "deny", "request_id": "req-B", "receipt_id": "rcpt-B"}},
 	)
 	return first
+}
+
+// sign signs a receipt with the tenant's receipt key, or with a delegated key when the tape has a delegation.
+func (t *tape) sign(claims map[string]any) string {
+	if t.dlg == nil {
+		return t.receipt.jws(claims)
+	}
+	d := t.dlg
+	dk := newSigner("delegated receipt key", "", "")
+	dkid := verify.DelegatedKeyID(dk.pub)
+	from, to := d.from, d.to
+	if from == 0 && to == 0 {
+		from, to = -5*time.Minute, 10*time.Minute
+	}
+	tenant := d.tenant
+	if tenant == "" {
+		tenant = Tenant
+	}
+	typ := d.typ
+	if typ == "" {
+		typ = verify.DelegationType
+	}
+	jti := d.jti
+	if jti == "" {
+		jti = "dlg-1"
+	}
+	claimedID := dkid
+	if d.keyIDWrong {
+		claimedID = verify.DelegatedKeyID(t.head.pub)
+	}
+	by := t.receipt
+	if d.signedBy != nil {
+		by = *d.signedBy
+	}
+	in := b64(map[string]any{"alg": "EdDSA", "typ": typ, "kid": by.kid}) + "." + b64(map[string]any{
+		"v": verify.DelegationVersion, "tid": tenant, "dkid": claimedID, "x": base64.RawURLEncoding.EncodeToString(dk.pub),
+		"nbf": base.Add(from).Unix(), "exp": base.Add(to).Unix(), "jti": jti, "ins": "mcp-0"})
+	delegation := in + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(by.priv, []byte(in)))
+	kid := dkid
+	if d.otherKid {
+		kid = verify.DelegatedKeyID(t.head.pub)
+	}
+	rin := b64(map[string]any{"alg": "EdDSA", "typ": verify.ReceiptType, "kid": kid, "dlg": delegation}) + "." + b64(claims)
+	return rin + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(dk.priv, []byte(rin)))
 }
 
 // bundle chains the entries and signs a head over the last one.
@@ -157,6 +214,13 @@ func (t *tape) bundle() verify.Bundle {
 	}
 	b := verify.Bundle{Format: format, TenantID: Tenant, Entries: entries,
 		Keys: []verify.Key{t.head.key(), t.receipt.key()}, Heads: []verify.Head{h}}
+	if t.dlg != nil && t.dlg.revoked {
+		jti := t.dlg.jti
+		if jti == "" {
+			jti = "dlg-1"
+		}
+		b.RevokedDelegations = []verify.RevokedDelegation{{JTI: jti, At: base.Add(time.Minute).Format(time.RFC3339)}}
+	}
 	if t.mutate != nil {
 		t.mutate(&b)
 	}
@@ -229,6 +293,35 @@ func Files() map[string][]byte {
 	add(vectors.Vector{ID: "R2", Kind: "receipt", Expect: fail("receipt_signature", "its signature does not verify under key"),
 		Why: "the last bytes of a decision receipt's signature are changed and the chain and head are rebuilt over the damaged entry"}, t.bundle())
 
+	// Delegated receipts: the gateway signs with a short-lived key the tenant's receipt key vouches for. R3 is the good case; each other is one
+	// way the delegation or the receipt under it is wrong.
+	dvec := func(id string, d dlgSpec, expect vectors.Expect, why string) {
+		t := newTape()
+		t.filler(2)
+		t.dlg = &d
+		t.governed()
+		t.filler(2)
+		add(vectors.Vector{ID: id, Kind: "receipt", Expect: expect, Why: why}, t.bundle())
+	}
+	other := newSigner("not the receipt key", "vector-head-1", verify.UseAuditHead)
+	dvec("R3", dlgSpec{}, pass, "the same calls as R1 with every receipt signed by a delegated key that the tenant's receipt key vouches for")
+	dvec("R4", dlgSpec{from: -20 * time.Minute, to: -10 * time.Minute}, fail("delegation_window", "outside the window of the delegation"),
+		"the receipts were issued after the delegation that vouches for their key had ended")
+	dvec("R5", dlgSpec{tenant: "00000000-0000-4000-8000-0000000000ff"}, fail("delegation_tenant", "its delegation is for tenant"),
+		"the delegation names another tenant than the bundle's")
+	dvec("R6", dlgSpec{revoked: true}, fail("delegation_withdrawn", "was withdrawn"),
+		"the key service withdrew the delegation, and the bundle lists it among its revoked delegations")
+	dvec("R7", dlgSpec{signedBy: &other}, fail("delegation_wrong_use", "may not sign a receipt delegation"),
+		"the delegation is signed by the tenant's audit_head key: a key signs only the statements of its own use")
+	dvec("R8", dlgSpec{otherKid: true}, fail("delegation_other_key", "but its delegation is for key"),
+		"the receipt's header names a key other than the one its delegation vouches for")
+	dvec("R9", dlgSpec{from: -5 * time.Minute, to: 6 * time.Hour}, fail("delegation_too_long", "is not one a delegation may have"),
+		"the delegation's window is six hours, longer than any the key service issues")
+	dvec("R10", dlgSpec{typ: verify.ReceiptType}, fail("delegation_typ", "its delegation's typ is"),
+		"the delegation carries a receipt's typ, so a receipt cannot be passed off as one")
+	dvec("R11", dlgSpec{keyIDWrong: true}, fail("delegation_key_id", "key id is not the id of the key it names"),
+		"the delegation's key id is not the hash of the key it names")
+
 	// Hash version 2 covers an entry's outcome. T3 is a chain wholly in version 2, T4 a chain that switches from version 1 to
 	// version 2, T5 an outcome changed on a version 2 entry, T6 a version 1 entry after the switch, T7 a version 2 entry in a bundle
 	// that says it holds only version 1.
@@ -262,7 +355,7 @@ func Files() map[string][]byte {
 	add(vectors.Vector{ID: "T7", Kind: "tape", Expect: fail("hash_version_format", "but the bundle's format is"),
 		Why: "a version 2 entry in a bundle that says it holds only version 1 entries"}, t.bundle())
 
-	manifest := vectors.Manifest{Format: vectors.Format, VerifierMin: "1.4.0", At: At.Format(time.RFC3339), Vectors: vs}
+	manifest := vectors.Manifest{Format: vectors.Format, VerifierMin: "1.5.0", At: At.Format(time.RFC3339), Vectors: vs}
 	out, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		panic(err)
