@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "verifier_min": "1.4.0",
+  "verifier_min": "1.5.0",
   "at": "2026-11-01T12:30:00Z",
   "vectors": [
     {
@@ -94,6 +94,148 @@
         "failure_contains": "its signature does not verify under key"
       },
       "why": "the last bytes of a decision receipt's signature are changed and the chain and head are rebuilt over the damaged entry"
+    },
+    {
+      "id": "R3",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R3.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "pass"
+      },
+      "why": "the same calls as R1 with every receipt signed by a delegated key that the tenant's receipt key vouches for"
+    },
+    {
+      "id": "R4",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R4.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "fail",
+        "reason": "delegation_window",
+        "failure_contains": "outside the window of the delegation"
+      },
+      "why": "the receipts were issued after the delegation that vouches for their key had ended"
+    },
+    {
+      "id": "R5",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R5.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "fail",
+        "reason": "delegation_tenant",
+        "failure_contains": "its delegation is for tenant"
+      },
+      "why": "the delegation names another tenant than the bundle's"
+    },
+    {
+      "id": "R6",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R6.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "fail",
+        "reason": "delegation_withdrawn",
+        "failure_contains": "was withdrawn"
+      },
+      "why": "the key service withdrew the delegation, and the bundle lists it among its revoked delegations"
+    },
+    {
+      "id": "R7",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R7.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "fail",
+        "reason": "delegation_wrong_use",
+        "failure_contains": "may not sign a receipt delegation"
+      },
+      "why": "the delegation is signed by the tenant's audit_head key: a key signs only the statements of its own use"
+    },
+    {
+      "id": "R8",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R8.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "fail",
+        "reason": "delegation_other_key",
+        "failure_contains": "but its delegation is for key"
+      },
+      "why": "the receipt's header names a key other than the one its delegation vouches for"
+    },
+    {
+      "id": "R9",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R9.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "fail",
+        "reason": "delegation_too_long",
+        "failure_contains": "is not one a delegation may have"
+      },
+      "why": "the delegation's window is six hours, longer than any the key service issues"
+    },
+    {
+      "id": "R10",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R10.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "fail",
+        "reason": "delegation_typ",
+        "failure_contains": "its delegation's typ is"
+      },
+      "why": "the delegation carries a receipt's typ, so a receipt cannot be passed off as one"
+    },
+    {
+      "id": "R11",
+      "kind": "receipt",
+      "input": {
+        "bundle": "receipt/R11.bundle.json"
+      },
+      "args": [
+        "--unpinned"
+      ],
+      "expect": {
+        "result": "fail",
+        "reason": "delegation_key_id",
+        "failure_contains": "key id is not the id of the key it names"
+      },
+      "why": "the delegation's key id is not the hash of the key it names"
     },
     {
       "id": "T3",
