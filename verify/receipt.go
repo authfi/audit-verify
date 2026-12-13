@@ -116,7 +116,6 @@ func parseReceipt(compact, tenant string, keys []Key, revoked []RevokedDelegatio
 	var k Key
 	var pub ed25519.PublicKey
 	var dlg *delegate
-	var err error
 	if h.Dlg != "" {
 		d, derr := checkDelegation(h.Dlg, h.Kid, tenant, keys, revoked)
 		if derr != nil {
