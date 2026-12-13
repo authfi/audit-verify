@@ -127,7 +127,7 @@ func checkDelegation(compact, kid, tenant string, keys []Key, revoked []RevokedD
 		return delegate{}, fmt.Errorf("the receipt is signed under key %s but its delegation is for key %s", kid, c.DKID)
 	case c.JTI == "":
 		return delegate{}, fmt.Errorf("its delegation has no id")
-	case c.NBF <= 0 || c.EXP <= c.NBF || time.Duration(c.EXP-c.NBF)*time.Second > DelegationMaxLife:
+	case c.NBF <= 0 || c.EXP <= c.NBF || c.EXP-c.NBF > int64(DelegationMaxLife/time.Second):
 		return delegate{}, fmt.Errorf("its delegation's window is not one a delegation may have")
 	}
 	for _, r := range revoked {
