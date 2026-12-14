@@ -539,3 +539,13 @@ func TestHybridSinceIsAPositivePositionInJSONRange(t *testing.T) {
 		}
 	}
 }
+
+func TestABackfilledClassicalOnlyHeadAfterHybridSinceIsRefused(t *testing.T) {
+	s := signer()
+	b, _ := s.Bundle()
+	h := s.ClassicalHead(5, b.Entries[4].EntryHash)
+	h.Backfilled = true
+	h.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(s.Head, verify.BackfillHeadMessage(hybridfixture.Tenant, 5, h.EntryHash)))
+	b.Heads = append(b.Heads, h)
+	refused(t, run(b, false), "the head at position 5 has no hybrid signatures")
+}

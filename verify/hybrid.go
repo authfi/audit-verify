@@ -33,6 +33,10 @@ import (
 // "authfi/audit-head/v1". The two extra keys are keys of their own: a bundle lists them with use "audit_head_hybrid",
 // the Ed25519 one as an OKP JWK and the ML-DSA-65 one as an AKP JWK (alg "ML-DSA-65", public key in "pub").
 //
+// What each key is trusted by: with a root pinned, the Ed25519 keys (the head key and the classical hybrid key) must
+// chain to it. The ML-DSA-65 key is trusted as a key listed in the bundle, resolved by kid and bound into S by its kid;
+// the structure does not carry a certificate for it, so pinning a root does not by itself say who holds that key.
+//
 // hybrid_since is the position of the tenant's first hybrid head. Every hybrid head repeats it, it is inside S, and it
 // never changes: once a chain has a hybrid head, a later head without valid hybrid signatures is refused.
 

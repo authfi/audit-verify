@@ -295,9 +295,7 @@ sha256sum --check --ignore-missing authfi-audit-verify_<version>_SHA256SUMS
 gh attestation verify <archive> --repo authfi/audit-verify
 ```
 
-## The root certificate
-
-### Hybrid chain heads
+## Hybrid chain heads
 
 A hybrid head is an ordinary head with one more member, `hybrid`. Its first signature (`signature`) is unchanged, so a
 verifier that knows nothing of hybrid heads checks that one and ignores the rest. The other two signatures cover the
@@ -334,6 +332,8 @@ without a verifier the ML-DSA-65 signature is read but not checked, and the repo
 `internal/hybridtest/testdata/hybrid-bundle.json` is a golden hybrid tape made with throwaway keys by
 `go run ./tools/mkhybrid`. A copy of the verifier as released in v1.4.0 (`internal/legacyverify`) passes it, which the
 tests check.
+
+## The root certificate
 
 `roots/authfi-root-ca-r1.pem` is AuthFI Root CA R1. Its SHA-256 fingerprint is:
 
