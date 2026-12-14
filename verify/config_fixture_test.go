@@ -50,6 +50,18 @@ type pki struct {
 
 func newCert(t *testing.T, tmpl, parent *x509.Certificate, pub, signer any) *x509.Certificate {
 	t.Helper()
+	// Go 1.24 and later write a certificate's policies from Policies, so the fixtures' PolicyIdentifiers are copied there.
+	if len(tmpl.Policies) == 0 {
+		for _, id := range tmpl.PolicyIdentifiers {
+			ints := make([]uint64, len(id))
+			for i, n := range id {
+				ints[i] = uint64(n)
+			}
+			if oid, err := x509.OIDFromInts(ints); err == nil {
+				tmpl.Policies = append(tmpl.Policies, oid)
+			}
+		}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, signer)
 	if err != nil {
 		t.Fatal(err)

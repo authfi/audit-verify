@@ -66,11 +66,11 @@ func TestRunReportsReceipts(t *testing.T) {
 	call := func(meta string) verify.Entry {
 		return verify.Entry{Actor: "agent:a", Action: verify.ActionToolCall, Resource: "mcp_tool:x", Metadata: meta}
 	}
-	before, err := run(bundleWith(t, []verify.Entry{call(`{"decision":"allow"}`)}), "", "")
+	before, err := run(bundleWith(t, []verify.Entry{call(`{"decision":"allow"}`)}), "", "", false)
 	if err != nil || !before.OK || before.Calls != 1 || before.CallsBeforeReceipts != 1 {
 		t.Fatalf("report = %+v, err = %v", before, err)
 	}
-	missing, err := run(bundleWith(t, []verify.Entry{call(`{"decision":"allow","receipt_id":"r1","request_id":"q"}`)}), "", "")
+	missing, err := run(bundleWith(t, []verify.Entry{call(`{"decision":"allow","receipt_id":"r1","request_id":"q"}`)}), "", "", false)
 	if err != nil || missing.OK || missing.ReceiptsMissing != 1 {
 		t.Fatalf("report = %+v, err = %v", missing, err)
 	}

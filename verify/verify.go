@@ -105,6 +105,9 @@ type Head struct {
 	// signature; the mark is inside
 	// the signed bytes (BackfillHeadPrefix), so clearing or setting it fails the signature.
 	Backfilled bool `json:"backfilled,omitempty"`
+	// Hybrid holds the second and third signatures of a hybrid head: see hybrid.go. Absent on a head that has only
+	// the first signature.
+	Hybrid *Hybrid `json:"hybrid,omitempty"`
 }
 
 // What a key may sign. A head verifies only under an audit_head key and a receipt only under a receipt key,
@@ -125,6 +128,9 @@ type Key struct {
 	X5C    []string `json:"x5c,omitempty"`
 	Status string   `json:"status,omitempty"`
 	Use    string   `json:"use,omitempty"`
+	// Alg and Pub are the algorithm and the packed public key (base64url) of an AKP key, the JWK type of an ML-DSA key.
+	Alg string `json:"alg,omitempty"`
+	Pub string `json:"pub,omitempty"`
 }
 
 // use is what the key may sign, with the empty value read as audit_head.
@@ -159,6 +165,12 @@ type Options struct {
 	Root *x509.CertPool
 	// Saved are heads kept outside AuthFI, such as those a log stream delivered.
 	Saved []Head
+	// PQ checks an ML-DSA-65 signature. The verify package imports only the standard library, so the caller brings the
+	// implementation. With none, the ML-DSA-65 signature of a hybrid head is read but not verified, and the report says so.
+	PQ PQVerify
+	// RequirePQ demands that the chain carries hybrid heads, that every head from hybrid_since on has valid hybrid
+	// signatures, and that the ML-DSA-65 signatures were verified. A classical-only tape fails.
+	RequirePQ bool
 }
 
 // Report is the outcome. OK is false once anything in Failures is set.
@@ -201,6 +213,10 @@ type Report struct {
 	// CallsAtEdge is how many carry a receipt id whose receipt is not in the window, near its edge, where
 	// the receipt may be recorded just outside it. A wider window settles them.
 	CallsAtEdge int
+	// HybridHeads is how many heads carry a hybrid part that was checked. HybridSince is the position from which the
+	// chain's heads are hybrid; 0 when no head carries a hybrid part.
+	HybridHeads int
+	HybridSince int64
 	Failures    []string
 	Notes       []string
 }
@@ -291,6 +307,7 @@ func Verify(b Bundle, o Options) Report {
 	// The newest time each key is said to have signed: a certificate is judged at that moment, because a
 	// retired key's certificate expires and its old signatures still stand.
 	used := usedKeys{}
+	var hybridHeads []Head
 	for _, h := range b.Heads {
 		k, err := checkHead(b.TenantID, h, b.Keys)
 		if err != nil {
@@ -299,6 +316,16 @@ func Verify(b Bundle, o Options) Report {
 		}
 		at, _ := time.Parse(time.RFC3339, h.SignedAt)
 		used.note(k, at)
+		if h.Hybrid != nil {
+			hybridHeads = append(hybridHeads, h)
+			res, err := checkHybrid(b.TenantID, h, k, b.Keys, o.PQ)
+			if err != nil {
+				fail("the head at position %d, hybrid part: %v", h.Seq, err)
+				continue
+			}
+			used.note(res.classical, at)
+			r.HybridHeads++
+		}
 		hash, inWindow := bySeq[h.Seq]
 		if !inWindow {
 			continue
@@ -313,6 +340,10 @@ func Verify(b Bundle, o Options) Report {
 		if h.Seq > r.SignedTo {
 			r.SignedTo = h.Seq
 		}
+	}
+	checkHybridChain(b.Heads, hybridHeads, o.RequirePQ, o.PQ != nil, &r, fail)
+	if r.HybridHeads > 0 && o.PQ == nil {
+		r.Notes = append(r.Notes, "hybrid heads were found, but no ML-DSA-65 verifier was given, so their ML-DSA-65 signatures were not checked")
 	}
 	if r.SignedTo == 0 {
 		r.Notes = append(r.Notes, "no signed head covers these entries, so only the links between them were checked")
