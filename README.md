@@ -1,7 +1,8 @@
 # audit-verify
 
-Check an AuthFI audit record yourself, on your own machine. The verifier holds no secret, makes no network
-call and imports only the Go standard library, so you don't have to take AuthFI's word for what it says.
+Check an AuthFI audit record yourself, on your own machine. The verifier holds no secret and makes no network
+call. Its `verify` package imports only the Go standard library, and the command adds one ML-DSA-65 implementation
+(`github.com/cloudflare/circl`), so you don't have to take AuthFI's word for what it says.
 
 ## Install
 
@@ -28,6 +29,14 @@ in the file are skipped, so you can pass it as it arrived:
 
 ```sh
 authfi-audit-verify --bundle proof.json --heads saved-heads.ndjson
+```
+
+To require that the heads carry hybrid signatures (Ed25519 and ML-DSA-65, see "Hybrid chain heads" below), add
+`--require-pq`. The command checks the hybrid signatures of any head that has them with or without the flag; the flag
+makes a tape with classical heads only fail.
+
+```sh
+authfi-audit-verify --bundle proof.json --require-pq
 ```
 
 The command exits `0` when the bundle passes, `1` when it fails and `2` when it could not run. When the tape
@@ -72,6 +81,7 @@ filed again cannot bring a retired or revoked version back. `--file ""` is a usa
 | A signed head matches the entry at its position | The record was rewritten after that position was signed |
 | `--root`: the signing key's certificate chains to the root | Someone else's key signed the head |
 | `--heads`: heads you saved match the bundle | The record was rewritten, even by someone holding the signing key |
+| Hybrid heads: the Ed25519 and ML-DSA-65 signatures verify, and every head from `hybrid_since` on has them | A head was signed by one algorithm only, one of its signatures was removed, swapped or taken from another head, or a later head dropped the hybrid signatures |
 | Each receipt verifies under a `receipt` key of the bundle | A receipt was forged, altered, signed by the wrong key, or made for another tenant |
 | Each governed call names a receipt for that very call | A receipt was copied onto another call's entry, or its verdict contradicts the tape |
 | Every governed call has a receipt | A receipt was left off the tape |
@@ -284,6 +294,44 @@ cosign verify-blob --bundle authfi-audit-verify_<version>_SHA256SUMS.sigstore.js
 sha256sum --check --ignore-missing authfi-audit-verify_<version>_SHA256SUMS
 gh attestation verify <archive> --repo authfi/audit-verify
 ```
+
+## Hybrid chain heads
+
+A hybrid head is an ordinary head with one more member, `hybrid`. Its first signature (`signature`) is unchanged, so a
+verifier that knows nothing of hybrid heads checks that one and ignores the rest. The other two signatures cover the
+same bytes, one made with an Ed25519 key and one with an ML-DSA-65 key (FIPS 204), and a structure both sign binds the
+first signature, the algorithms and the keys together:
+
+```json
+{"seq":4,"entry_hash":"...","key_id":"head-k1","algorithm":"Ed25519","signature":"<base64url>","signed_at":"...",
+ "hybrid":{"v":"authfi-hybrid-v1","hybrid_since":4,
+           "algs":[{"role":"classical","alg":"Ed25519","kid":"..."},{"role":"pq","alg":"ML-DSA-65","kid":"..."}],
+           "classical_signature":"<base64url>","pq_signature":"<base64url>"}}
+```
+
+```text
+S           = canonical JSON (RFC 8785) of
+              {"algs":[{"alg":"Ed25519","kid":K2,"role":"classical"},{"alg":"ML-DSA-65","kid":K3,"role":"pq"}],
+               "hybrid_since":N,"legacy_sig_sha256":hex(sha256(signature 1)),
+               "payload_sha256":hex(sha256(the bytes signature 1 covers)),"purpose":"audit-head","v":"authfi-hybrid-v1"}
+signed      = "authfi-hybrid-v1" 0x00 "audit-head" 0x00 S, by both extra signatures
+ML-DSA-65   = context "authfi/audit-head/v1"
+```
+
+The verifier rebuilds `S` itself and requires the algorithm list to be exactly the classical Ed25519 key and then the
+ML-DSA-65 key, resolved by `kid` from the bundle's keys. Those two keys have the use `audit_head_hybrid` (an Ed25519 key
+as an `OKP` JWK, an ML-DSA-65 key as an `AKP` JWK with `alg` and `pub`) and are not the key of signature 1. An Ed25519
+signature is 64 bytes and an ML-DSA-65 signature is 3309 bytes; any other length is refused before it is read.
+
+`hybrid_since` is the position of the tenant's first hybrid head. Every hybrid head repeats it and it is inside `S`, so it
+cannot change. Once a tape holds a hybrid head, a head at or after that position without valid hybrid signatures is
+refused. Heads before it may be classical. With `--require-pq` a tape with no hybrid head fails too. As a library, set
+`verify.Options.PQ` to an ML-DSA-65 verifier (the command uses `internal/pqsig`) and `verify.Options.RequirePQ`;
+without a verifier the ML-DSA-65 signature is read but not checked, and the report says so.
+
+`internal/hybridtest/testdata/hybrid-bundle.json` is a golden hybrid tape made with throwaway keys by
+`go run ./tools/mkhybrid`. A copy of the verifier as released in v1.4.0 (`internal/legacyverify`) passes it, which the
+tests check.
 
 ## The root certificate
 

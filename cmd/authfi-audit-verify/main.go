@@ -1,13 +1,15 @@
 // Command authfi-audit-verify checks a proof bundle of an AuthFI audit tape, on your own machine. It
 // holds no secret and calls nothing.
 //
-//	authfi-audit-verify --bundle proof.json [--root authfi-root.pem] [--heads saved-heads.ndjson]
+//	authfi-audit-verify --bundle proof.json [--root authfi-root.pem] [--heads saved-heads.ndjson] [--require-pq]
 //	authfi-audit-verify config --bundle config.json --root authfi-root.pem [--tape proof.json]
 //	authfi-audit-verify registry --bundle registry.json --root authfi-root.pem [--file prompt.txt]
 //	authfi-audit-verify access --bundle access.json [--root authfi-root.pem] [--heads saved-tree-heads.ndjson]
 //
 // It checks the chain, the signed heads and, when the tape carries them, the gateway's decision receipts and
-// that every governed call has one. It exits 0 when the bundle passes, 1 when anything fails (a receipt that
+// that every governed call has one. A hybrid head carries two more signatures, Ed25519 and ML-DSA-65, which are checked
+// whenever they are present; --require-pq also demands that the tape carries them, so a tape with classical heads only
+// fails. It exits 0 when the bundle passes, 1 when anything fails (a receipt that
 // does not verify, is missing or does not belong to its call included), and 2 when it could not run.
 //
 // The config command checks a tenant's approved agent configuration: see verify.VerifyConfig. The access command
@@ -25,6 +27,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/authfi/audit-verify/internal/pqsig"
 	"github.com/authfi/audit-verify/verify"
 )
 
@@ -41,9 +44,10 @@ func main() {
 	bundlePath := flag.String("bundle", "", "the proof bundle, as downloaded")
 	rootPath := flag.String("root", "", "the AuthFI root certificate (PEM) to pin; optional")
 	headsPath := flag.String("heads", "", "heads you saved from a log stream, one JSON object per line; optional")
+	requirePQ := flag.Bool("require-pq", false, "fail unless the heads carry valid hybrid (Ed25519 and ML-DSA-65) signatures")
 	flag.Parse()
 
-	report, err := run(*bundlePath, *rootPath, *headsPath)
+	report, err := run(*bundlePath, *rootPath, *headsPath, *requirePQ)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "could not check the bundle:", err)
 		os.Exit(2)
@@ -51,6 +55,9 @@ func main() {
 	fmt.Printf("entries checked: %d (positions %d to %d)\n", report.Entries, report.FromSeq, report.ToSeq)
 	fmt.Printf("signed up to:    %d (%d newer entries not signed yet)\n", report.SignedTo, report.Unsigned)
 	fmt.Printf("saved heads:     %d matched\n", report.SavedChecked)
+	if report.HybridHeads > 0 {
+		fmt.Printf("hybrid heads:    %d verified (hybrid since position %d)\n", report.HybridHeads, report.HybridSince)
+	}
 	if *rootPath != "" {
 		fmt.Printf("key certified:   %t\n", report.Certified)
 	}
@@ -98,8 +105,8 @@ func savedHead(line []byte) (verify.Head, bool, error) {
 	return *row.Metadata, true, nil
 }
 
-func run(bundlePath, rootPath, headsPath string) (verify.Report, error) {
-	var o verify.Options
+func run(bundlePath, rootPath, headsPath string, requirePQ bool) (verify.Report, error) {
+	o := verify.Options{PQ: pqsig.Verify, RequirePQ: requirePQ}
 	if bundlePath == "" {
 		return verify.Report{}, errors.New("--bundle is required")
 	}

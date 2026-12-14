@@ -6,6 +6,17 @@ All notable changes to this verifier. It follows [Semantic Versioning](https://s
 
 ### Added
 
+- Hybrid chain heads (`authfi-hybrid-v1`). A head may carry a `hybrid` member holding two more signatures over the same
+  position, Ed25519 and ML-DSA-65, tied to the head's own signature, the algorithm list and the keys by a canonical
+  (RFC 8785) structure and signed over `"authfi-hybrid-v1" 0x00 "audit-head" 0x00 S` (ML-DSA-65 context
+  `authfi/audit-head/v1`). The head's own signature is unchanged, so every earlier verifier still passes a hybrid tape;
+  a test runs the v1.4.0 verifier against one. `hybrid_since` names the first hybrid position and never changes: a later head
+  without valid hybrid signatures is refused. `--require-pq` (and `verify.Options.RequirePQ`) also fails a tape with no
+  hybrid head. The keys are listed with use `audit_head_hybrid`; an ML-DSA-65 key is an `AKP` JWK (`alg`, `pub`). The
+  report gains `HybridHeads` and `HybridSince`. ML-DSA-65 comes from `github.com/cloudflare/circl` v1.6.5, used by the
+  command through `internal/pqsig`; package `verify` still imports only the standard library and takes the verifier as
+  `Options.PQ`. Building needs Go 1.25.
+
 - Receipts signed by a delegated key. A gateway may sign receipts with a short-lived key that the tenant's receipt key vouches for in a
   delegation (typ `authfi-receipt-delegation+jwt`), instead of asking the key service for every signature. The receipt's header names the key
   in `kid` and carries the delegation in `dlg`. The verifier checks the delegation under a receipt key of the bundle, that it names this
