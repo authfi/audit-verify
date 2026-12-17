@@ -4,6 +4,18 @@ All notable changes to this verifier. It follows [Semantic Versioning](https://s
 
 ## Unreleased
 
+### Changed
+
+- Hybrid heads may name ML-DSA-87 (public key 2592 bytes, signature 4627) as the post-quantum algorithm; ML-DSA-65 heads still
+  verify. Milestone B writes only ML-DSA-87. A verifier older than this release (v1.4.0 and earlier) refuses an ML-DSA-87 head:
+  its algorithm list is pinned to Ed25519 and ML-DSA-65. The head's own first signature is unchanged, so a verifier that does not
+  know hybrid heads at all is unaffected. `verify.Options.PQAlg` takes a verifier that names the algorithm; `PQ` still means ML-DSA-65.
+- The downgrade rule looks at the newest head only: a bundle that holds a hybrid head fails when its newest head has no hybrid
+  part. A classical head followed by a hybrid head passes. A key that was not able to sign a position leaves the position unsigned
+  instead of signed classically, so the newest head is the one that matters.
+- A hybrid ML-DSA key with an `x5c` chain is checked against the pinned root: the leaf's subject key must equal the key listed,
+  and the chain must reach the root. A key with no chain is trusted as a bundle key, and the report says so.
+
 ### Added
 
 - Hybrid chain heads (`authfi-hybrid-v1`). A head may carry a `hybrid` member holding two more signatures over the same

@@ -412,12 +412,15 @@ func TestAnUnknownHybridVersion(t *testing.T) {
 	refused(t, r, "this verifier reads")
 }
 
-func TestAClassicalOnlyHeadAfterHybridSince(t *testing.T) {
-	// A head at 5 signed classically only, between the two hybrid heads' positions, in a bundle that has the others.
+func TestAClassicalOnlyHeadBetweenHybridHeadsPasses(t *testing.T) {
+	// A head at 5 signed classically only, between the two hybrid heads' positions: the head at 6 vouches for what it
+	// vouched for, so the tape is not a downgrade (the newest head decides).
 	s := signer()
 	b, _ := s.Bundle()
 	b.Heads = append(b.Heads, s.ClassicalHead(5, b.Entries[4].EntryHash))
-	refused(t, run(b, false), "the head at position 5 has no hybrid signatures")
+	if r := run(b, false); !r.OK {
+		t.Fatalf("refused: %q", r.Failures)
+	}
 }
 
 func TestAHeadBeforeHybridSinceMayBeClassical(t *testing.T) {
@@ -472,10 +475,18 @@ func TestKeyIdsAreWrittenAsCanonicalJSON(t *testing.T) {
 	}
 }
 
-func TestTheFirstHybridHeadCannotBeStripped(t *testing.T) {
-	// The head at 4 is where the chain turned hybrid; the later head at 6 still names it, so 4 may not go classical.
+func TestTheFirstHybridHeadStrippedIsCoveredByTheNewestOne(t *testing.T) {
+	// The head at 4 is where the chain turned hybrid. Stripped, it is a classical head followed by the hybrid head at 6,
+	// which still names hybrid_since 4 and vouches for every entry head 4 did: the newest head decides, so it passes.
 	r := mutated(t, false, func(b *verify.Bundle) { head(b, 4).Hybrid = nil })
-	refused(t, r, "the head at position 4 has no hybrid signatures")
+	if !r.OK {
+		t.Fatalf("refused: %q", r.Failures)
+	}
+	// And stripping the newest as well leaves nothing hybrid, which is a classical tape.
+	r = mutated(t, false, func(b *verify.Bundle) { head(b, 4).Hybrid = nil; head(b, 6).Hybrid = nil })
+	if !r.OK || r.HybridHeads != 0 {
+		t.Fatalf("a tape with no hybrid head at all is a classical tape: ok %v heads %d", r.OK, r.HybridHeads)
+	}
 }
 
 func TestTheMLDSAKeyMustBeAnMLDSA65Key(t *testing.T) {
@@ -540,12 +551,13 @@ func TestHybridSinceIsAPositivePositionInJSONRange(t *testing.T) {
 	}
 }
 
-func TestABackfilledClassicalOnlyHeadAfterHybridSinceIsRefused(t *testing.T) {
+func TestABackfilledClassicalOnlyHeadAfterHybridSinceIsRefusedWhenItIsTheNewest(t *testing.T) {
 	s := signer()
 	b, _ := s.Bundle()
+	b.Heads = b.Heads[:2] // 3 classical, 4 hybrid
 	h := s.ClassicalHead(5, b.Entries[4].EntryHash)
 	h.Backfilled = true
 	h.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(s.Head, verify.BackfillHeadMessage(hybridfixture.Tenant, 5, h.EntryHash)))
 	b.Heads = append(b.Heads, h)
-	refused(t, run(b, false), "the head at position 5 has no hybrid signatures")
+	refused(t, run(b, false), "the newest head, at position 5, has no hybrid signatures")
 }

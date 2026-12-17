@@ -106,7 +106,7 @@ func savedHead(line []byte) (verify.Head, bool, error) {
 }
 
 func run(bundlePath, rootPath, headsPath string, requirePQ bool) (verify.Report, error) {
-	o := verify.Options{PQ: pqsig.Verify, RequirePQ: requirePQ}
+	o := verify.Options{PQAlg: pqsig.VerifyAlg, RequirePQ: requirePQ}
 	if bundlePath == "" {
 		return verify.Report{}, errors.New("--bundle is required")
 	}

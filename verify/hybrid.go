@@ -54,6 +54,8 @@ const (
 	// AlgEd25519 and AlgMLDSA65 are the two algorithms of a hybrid head, in that order.
 	AlgEd25519 = "Ed25519"
 	AlgMLDSA65 = "ML-DSA-65"
+	// AlgMLDSA87 is the algorithm heads are written with from milestone B on; ML-DSA-65 stays readable.
+	AlgMLDSA87 = "ML-DSA-87"
 	// RoleClassical and RolePQ name the two places in the algorithm list.
 	RoleClassical = "classical"
 	RolePQ        = "pq"
@@ -61,6 +63,8 @@ const (
 	ed25519SigSize     = ed25519.SignatureSize
 	mldsa65SigSize     = 3309
 	mldsa65PublicSize  = 1952
+	mldsa87SigSize     = 4627
+	mldsa87PublicSize  = 2592
 	maxSafeJSONInteger = 1<<53 - 1
 )
 
@@ -83,11 +87,43 @@ type Hybrid struct {
 // PQVerify checks an ML-DSA-65 signature of msg under the context ctx and the packed public key pub.
 type PQVerify func(pub, msg, ctx, sig []byte) bool
 
+// PQAlgVerify checks a signature of the named ML-DSA algorithm (ML-DSA-65 or ML-DSA-87) of msg under ctx and the packed
+// public key pub.
+type PQAlgVerify func(alg string, pub, msg, ctx, sig []byte) bool
+
+// pqSizes is the packed public key and signature size of each ML-DSA algorithm a hybrid head may name.
+func pqSizes(alg string) (pub, sig int, ok bool) {
+	switch alg {
+	case AlgMLDSA65:
+		return mldsa65PublicSize, mldsa65SigSize, true
+	case AlgMLDSA87:
+		return mldsa87PublicSize, mldsa87SigSize, true
+	}
+	return 0, 0, false
+}
+
+// pqVerifierFor picks the verifier for alg: PQAlg when given, else PQ for ML-DSA-65. nil means the signature is read
+// but not verified.
+func pqVerifierFor(o Options, alg string) PQVerify {
+	if o.PQAlg != nil {
+		return func(pub, msg, ctx, sig []byte) bool { return o.PQAlg(alg, pub, msg, ctx, sig) }
+	}
+	if alg == AlgMLDSA65 {
+		return o.PQ
+	}
+	return nil
+}
+
 // ExpectedHybridAlgs is the algorithm list of a hybrid head with the given key ids: the classical key first.
 func ExpectedHybridAlgs(classicalKid, pqKid string) []HybridAlg {
+	return ExpectedHybridAlgsFor(classicalKid, AlgMLDSA65, pqKid)
+}
+
+// ExpectedHybridAlgsFor is ExpectedHybridAlgs with the ML-DSA algorithm named: ML-DSA-65 or ML-DSA-87.
+func ExpectedHybridAlgsFor(classicalKid, pqAlg, pqKid string) []HybridAlg {
 	return []HybridAlg{
 		{Role: RoleClassical, Alg: AlgEd25519, Kid: classicalKid},
-		{Role: RolePQ, Alg: AlgMLDSA65, Kid: pqKid},
+		{Role: RolePQ, Alg: pqAlg, Kid: pqKid},
 	}
 }
 
@@ -183,12 +219,17 @@ func decodeSig(name, v string, want int) ([]byte, error) {
 // hybridResult is what a good hybrid head leaves behind.
 type hybridResult struct {
 	classical Key
-	// pqChecked is false when no ML-DSA-65 verifier was given, so the third signature was read but not verified.
+	// pqChecked is false when no verifier of the head's ML-DSA algorithm was given, so the third signature was read
+	// but not verified.
 	pqChecked bool
+	// pq is the pair's ML-DSA key.
+	pq Key
+	// pqAlg is the ML-DSA algorithm the head names.
+	pqAlg string
 }
 
 // checkHybrid checks the second and third signatures of head h, whose first signature already verified under head.
-func checkHybrid(tenant string, h Head, head Key, keys []Key, pq PQVerify) (hybridResult, error) {
+func checkHybrid(tenant string, h Head, head Key, keys []Key, o Options) (hybridResult, error) {
 	hy := h.Hybrid
 	if hy.V != HybridVersion {
 		return hybridResult{}, fmt.Errorf("the hybrid part is version %q, this verifier reads %q", hy.V, HybridVersion)
@@ -197,9 +238,11 @@ func checkHybrid(tenant string, h Head, head Key, keys []Key, pq PQVerify) (hybr
 		return hybridResult{}, fmt.Errorf("hybrid_since is %d, outside 1 to the head's own position %d", hy.Since, h.Seq)
 	}
 	if len(hy.Algs) != 2 || hy.Algs[0].Role != RoleClassical || hy.Algs[0].Alg != AlgEd25519 ||
-		hy.Algs[1].Role != RolePQ || hy.Algs[1].Alg != AlgMLDSA65 {
-		return hybridResult{}, fmt.Errorf("the algorithm list is not exactly [%s %s, %s %s], in that order", RoleClassical, AlgEd25519, RolePQ, AlgMLDSA65)
+		hy.Algs[1].Role != RolePQ || (hy.Algs[1].Alg != AlgMLDSA65 && hy.Algs[1].Alg != AlgMLDSA87) {
+		return hybridResult{}, fmt.Errorf("the algorithm list is not exactly [%s %s, %s %s or %s], in that order", RoleClassical, AlgEd25519, RolePQ, AlgMLDSA65, AlgMLDSA87)
 	}
+	pqAlg := hy.Algs[1].Alg
+	pqPubSize, pqSigSize, _ := pqSizes(pqAlg)
 	classical, err := keyFor(keys, hy.Algs[0].Kid, UseAuditHeadHybrid, "a hybrid head")
 	if err != nil {
 		return hybridResult{}, err
@@ -215,18 +258,18 @@ func checkHybrid(tenant string, h Head, head Key, keys []Key, pq PQVerify) (hybr
 	if classical.Kid == head.Kid || classical.X == head.X {
 		return hybridResult{}, fmt.Errorf("key %s is the head's own key: the hybrid signatures need keys of their own", classical.Kid)
 	}
-	if pqKey.Kty != "AKP" || pqKey.Alg != AlgMLDSA65 {
-		return hybridResult{}, fmt.Errorf("key %s is not an %s key", pqKey.Kid, AlgMLDSA65)
+	if pqKey.Kty != "AKP" || pqKey.Alg != pqAlg {
+		return hybridResult{}, fmt.Errorf("key %s is not an %s key", pqKey.Kid, pqAlg)
 	}
 	pqPub, err := base64.RawURLEncoding.DecodeString(pqKey.Pub)
-	if err != nil || len(pqPub) != mldsa65PublicSize {
+	if err != nil || len(pqPub) != pqPubSize {
 		return hybridResult{}, fmt.Errorf("key %s has no usable public value", pqKey.Kid)
 	}
 	sig2, err := decodeSig("classical", hy.ClassicalSignature, ed25519SigSize)
 	if err != nil {
 		return hybridResult{}, err
 	}
-	sig3, err := decodeSig("ML-DSA-65", hy.PQSignature, mldsa65SigSize)
+	sig3, err := decodeSig(pqAlg, hy.PQSignature, pqSigSize)
 	if err != nil {
 		return hybridResult{}, err
 	}
@@ -237,10 +280,10 @@ func checkHybrid(tenant string, h Head, head Key, keys []Key, pq PQVerify) (hybr
 	if !ed25519.Verify(pub, msg, sig2) {
 		return hybridResult{}, fmt.Errorf("the classical hybrid signature does not verify under key %s", classical.Kid)
 	}
-	res := hybridResult{classical: classical}
-	if pq != nil {
+	res := hybridResult{classical: classical, pq: pqKey, pqAlg: pqAlg}
+	if pq := pqVerifierFor(o, pqAlg); pq != nil {
 		if !pq(pqPub, msg, []byte(HybridPQContext), sig3) {
-			return hybridResult{}, fmt.Errorf("the ML-DSA-65 signature does not verify under key %s", pqKey.Kid)
+			return hybridResult{}, fmt.Errorf("the %s signature does not verify under key %s", pqAlg, pqKey.Kid)
 		}
 		res.pqChecked = true
 	}
@@ -248,9 +291,13 @@ func checkHybrid(tenant string, h Head, head Key, keys []Key, pq PQVerify) (hybr
 }
 
 // checkHybridChain applies what a chain's heads say about each other. Every hybrid head names the same hybrid_since,
-// and every head from that position on is a hybrid head: a later head without hybrid signatures is a downgrade.
-// hybrid holds the heads with a hybrid part that passed; attempted counts the ones that carry one at all.
-func checkHybridChain(heads []Head, attempted []Head, require bool, pqChecked bool, r *Report, fail func(string, ...any)) {
+// and the newest head must be hybrid once any head is: a chain that ends classical is a downgrade (stripped, or the
+// feature was switched off and not resumed). A classical head at or after hybrid_since that a later hybrid head follows
+// is not: that later head vouches for every entry the earlier one did, so a PQ-leg gap or a switch turned off and on
+// again leaves a tape that still verifies.
+// attempted counts the heads that carry a hybrid part at all. unchecked names the ML-DSA algorithms whose signatures
+// were read but not verified for want of a verifier.
+func checkHybridChain(heads []Head, attempted []Head, require bool, unchecked []string, r *Report, fail func(string, ...any)) {
 	if len(attempted) == 0 {
 		if require {
 			fail("a hybrid signature is required, and no head carries one")
@@ -269,12 +316,16 @@ func checkHybridChain(heads []Head, attempted []Head, require bool, pqChecked bo
 		}
 	}
 	r.HybridSince = since
-	for _, h := range heads {
-		if h.Hybrid == nil && h.Seq >= since {
-			fail("the head at position %d has no hybrid signatures, but this chain has had hybrid heads since position %d: a downgrade", h.Seq, since)
+	var newest *Head
+	for i := range heads {
+		if newest == nil || heads[i].Seq > newest.Seq {
+			newest = &heads[i]
 		}
 	}
-	if require && !pqChecked {
-		fail("a hybrid signature is required, and no ML-DSA-65 verifier was given to check it")
+	if newest != nil && newest.Hybrid == nil && newest.Seq >= since {
+		fail("the newest head, at position %d, has no hybrid signatures, but this chain has had hybrid heads since position %d: a downgrade", newest.Seq, since)
+	}
+	if require && len(unchecked) > 0 {
+		fail("a hybrid signature is required, and no %s verifier was given to check it", strings.Join(unchecked, " or "))
 	}
 }
