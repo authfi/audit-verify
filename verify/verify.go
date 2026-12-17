@@ -168,8 +168,11 @@ type Options struct {
 	// PQ checks an ML-DSA-65 signature. The verify package imports only the standard library, so the caller brings the
 	// implementation. With none, the ML-DSA-65 signature of a hybrid head is read but not verified, and the report says so.
 	PQ PQVerify
-	// RequirePQ demands that the chain carries hybrid heads, that every head from hybrid_since on has valid hybrid
-	// signatures, and that the ML-DSA-65 signatures were verified. A classical-only tape fails.
+	// PQAlg checks a signature of either ML-DSA algorithm a hybrid head may name (ML-DSA-65, ML-DSA-87). When set it is
+	// used for both and PQ is ignored; PQ alone covers ML-DSA-65 only, so an ML-DSA-87 head is then read but not verified.
+	PQAlg PQAlgVerify
+	// RequirePQ demands that the chain carries hybrid heads, that the newest head is hybrid, and that the ML-DSA
+	// signatures were verified. A classical-only tape fails.
 	RequirePQ bool
 }
 
@@ -308,6 +311,9 @@ func Verify(b Bundle, o Options) Report {
 	// retired key's certificate expires and its old signatures still stand.
 	used := usedKeys{}
 	var hybridHeads []Head
+	uncheckedSet := map[string]bool{}
+	pqUsed := map[string]time.Time{}
+	pqKeys := map[string]Key{}
 	for _, h := range b.Heads {
 		k, err := checkHead(b.TenantID, h, b.Keys)
 		if err != nil {
@@ -318,12 +324,19 @@ func Verify(b Bundle, o Options) Report {
 		used.note(k, at)
 		if h.Hybrid != nil {
 			hybridHeads = append(hybridHeads, h)
-			res, err := checkHybrid(b.TenantID, h, k, b.Keys, o.PQ)
+			res, err := checkHybrid(b.TenantID, h, k, b.Keys, o)
 			if err != nil {
 				fail("the head at position %d, hybrid part: %v", h.Seq, err)
 				continue
 			}
 			used.note(res.classical, at)
+			if !res.pqChecked {
+				uncheckedSet[res.pqAlg] = true
+			}
+			if t, ok := pqUsed[res.pq.Kid]; !ok || at.After(t) {
+				pqUsed[res.pq.Kid] = at
+			}
+			pqKeys[res.pq.Kid] = res.pq
 			r.HybridHeads++
 		}
 		hash, inWindow := bySeq[h.Seq]
@@ -341,9 +354,16 @@ func Verify(b Bundle, o Options) Report {
 			r.SignedTo = h.Seq
 		}
 	}
-	checkHybridChain(b.Heads, hybridHeads, o.RequirePQ, o.PQ != nil, &r, fail)
-	if r.HybridHeads > 0 && o.PQ == nil {
-		r.Notes = append(r.Notes, "hybrid heads were found, but no ML-DSA-65 verifier was given, so their ML-DSA-65 signatures were not checked")
+	var unchecked []string
+	for _, alg := range []string{AlgMLDSA65, AlgMLDSA87} {
+		if uncheckedSet[alg] {
+			unchecked = append(unchecked, alg)
+		}
+	}
+	checkHybridChain(b.Heads, hybridHeads, o.RequirePQ, unchecked, &r, fail)
+	if len(unchecked) > 0 {
+		r.Notes = append(r.Notes, fmt.Sprintf("hybrid heads were found, but no %s verifier was given, so their %s signatures were not checked",
+			strings.Join(unchecked, " or "), strings.Join(unchecked, " or ")))
 	}
 	if r.SignedTo == 0 {
 		r.Notes = append(r.Notes, "no signed head covers these entries, so only the links between them were checked")
@@ -372,7 +392,8 @@ func Verify(b Bundle, o Options) Report {
 				fail("%s key %s: %v", u.key.use(), u.key.Kid, err)
 			}
 		}
-	} else if len(used) > 0 {
+		checkPQCertified(pqKeys, pqUsed, o.Root, &r, fail)
+	} else if len(used) > 0 || len(pqKeys) > 0 {
 		r.Notes = append(r.Notes, "no root was given, so the signatures were checked but not who holds the key")
 	}
 
@@ -569,13 +590,19 @@ func checkCertified(k Key, root *x509.CertPool, at time.Time) error {
 		}
 		certs = append(certs, c)
 	}
-	leaf, ok := certs[0].PublicKey.(ed25519.PublicKey)
-	if !ok {
-		return fmt.Errorf("its certificate is not for an Ed25519 key")
-	}
-	pub, err := base64.RawURLEncoding.DecodeString(k.X)
-	if err != nil || !leaf.Equal(ed25519.PublicKey(pub)) {
-		return fmt.Errorf("its certificate is for a different key")
+	if k.Kty == "AKP" {
+		if err := leafHoldsPQKey(certs[0], k); err != nil {
+			return err
+		}
+	} else {
+		leaf, ok := certs[0].PublicKey.(ed25519.PublicKey)
+		if !ok {
+			return fmt.Errorf("its certificate is not for an Ed25519 key")
+		}
+		pub, err := base64.RawURLEncoding.DecodeString(k.X)
+		if err != nil || !leaf.Equal(ed25519.PublicKey(pub)) {
+			return fmt.Errorf("its certificate is for a different key")
+		}
 	}
 	if !at.IsZero() && at.Before(certs[0].NotBefore) {
 		at = certs[0].NotBefore

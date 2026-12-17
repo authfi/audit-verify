@@ -26,6 +26,8 @@ const (
 	// Second keys of the hybrid kinds, listed in the bundle as a rotation would leave them.
 	ClassicalKid2 = "fixture-hybrid-ed25519-2"
 	PQKid2        = "fixture-hybrid-mldsa65-2"
+	// PQKid87 is the ML-DSA-87 key of the milestone B bundle.
+	PQKid87 = "fixture-hybrid-mldsa87-1"
 )
 
 // Signer holds one throwaway key pair of each kind.
@@ -37,6 +39,8 @@ type Signer struct {
 	Classical2 ed25519.PrivateKey
 	PQPub2     []byte
 	PQ2        *pqsig.PrivateKey
+	PQPub87    []byte
+	PQ87       *pqsig.PrivateKey87
 }
 
 func seed(label string) [32]byte {
@@ -52,6 +56,7 @@ func NewSigner() Signer {
 	s.Classical2 = ed25519.NewKeyFromSeed(c2[:])
 	s.PQPub, s.PQ = pqsig.KeyFromSeed(seed("pq"))
 	s.PQPub2, s.PQ2 = pqsig.KeyFromSeed(seed("pq-2"))
+	s.PQPub87, s.PQ87 = pqsig.KeyFromSeed87(seed("pq-87"))
 	return s
 }
 
@@ -99,6 +104,8 @@ func (s Signer) ClassicalHead(seq int64, entryHash string) verify.Head {
 type Options struct {
 	// PQContext replaces the ML-DSA-65 context when not empty.
 	PQContext string
+	// MLDSA87 signs the third signature with the ML-DSA-87 key and names it, unless Algs is given.
+	MLDSA87 bool
 	// Algs replaces the algorithm list when not nil. The signatures are made over the list given.
 	Algs []verify.HybridAlg
 }
@@ -106,6 +113,9 @@ type Options struct {
 // Hybrid returns h with its hybrid part added: since is the position of the chain's first hybrid head.
 func (s Signer) Hybrid(h verify.Head, since int64, o Options) (verify.Head, error) {
 	algs := o.Algs
+	if algs == nil && o.MLDSA87 {
+		algs = verify.ExpectedHybridAlgsFor(ClassicalKid, verify.AlgMLDSA87, PQKid87)
+	}
 	if algs == nil {
 		algs = verify.ExpectedHybridAlgs(ClassicalKid, PQKid)
 	}
@@ -117,7 +127,12 @@ func (s Signer) Hybrid(h verify.Head, since int64, o Options) (verify.Head, erro
 	if o.PQContext != "" {
 		ctx = o.PQContext
 	}
-	sig3, err := pqsig.Sign(s.PQ, msg, []byte(ctx))
+	var sig3 []byte
+	if o.MLDSA87 {
+		sig3, err = pqsig.Sign87(s.PQ87, msg, []byte(ctx))
+	} else {
+		sig3, err = pqsig.Sign(s.PQ, msg, []byte(ctx))
+	}
 	if err != nil {
 		return h, err
 	}
@@ -138,6 +153,32 @@ func (s Signer) Bundle() (verify.Bundle, error) {
 			return b, err
 		}
 		b.Heads = append(b.Heads, h)
+	}
+	return b, nil
+}
+
+// Keys87 is Keys with the ML-DSA-87 key added.
+func (s Signer) Keys87() []verify.Key {
+	return append(s.Keys(), verify.Key{Kty: "AKP", Alg: verify.AlgMLDSA87, Kid: PQKid87, Pub: b64(s.PQPub87), Status: "active", Use: verify.UseAuditHeadHybrid})
+}
+
+// Bundle87 is Bundle with the hybrid heads written under ML-DSA-87.
+func (s Signer) Bundle87() (verify.Bundle, error) {
+	b, err := s.Bundle()
+	if err != nil {
+		return b, err
+	}
+	b.Keys = s.Keys87()
+	for i, h := range b.Heads {
+		if h.Hybrid == nil {
+			continue
+		}
+		plain := h
+		plain.Hybrid = nil
+		b.Heads[i], err = s.Hybrid(plain, 4, Options{MLDSA87: true})
+		if err != nil {
+			return b, err
+		}
 	}
 	return b, nil
 }
