@@ -92,3 +92,26 @@ func TestAHeadOverAVersion3HashVerifiesAndASavedHeadChecks(t *testing.T) {
 	r = Verify(b, Options{Saved: []Head{{Seq: 2, EntryHash: strings.Repeat("0", 96)}}})
 	wantFailure(t, r, "the tape was rewritten")
 }
+
+// A hash over a non-empty previous hash, computed outside this package. A chain is only a chain if prev is in the hash.
+func TestVersion3HashCoversThePreviousHash(t *testing.T) {
+	prev := strings.Repeat("ab", 48)
+	got := EntryHashV3(prev, "id-2", "bob", "access.granted", "user:bob", "2026-10-30T10:00:01.000000Z", []byte("{}"), "success")
+	const want = "0cf4a900aaf6661d806f77f4a97b8792f330a3f4702888b6abc225afaf36421279cb0cfbd2bbdcd51c5cbd812b7e49a2"
+	if got != want {
+		t.Fatalf("EntryHashV3 = %s, want %s", got, want)
+	}
+	if EntryHashV3(strings.Repeat("cd", 48), "id-2", "bob", "access.granted", "user:bob", "2026-10-30T10:00:01.000000Z", []byte("{}"), "success") == got {
+		t.Fatal("the previous hash is not in the version 3 hash")
+	}
+}
+
+// Re-pointing an entry at a different previous hash breaks the chain even when its own hash is recomputed by nobody.
+func TestChangingAVersion3PreviousHashIsFound(t *testing.T) {
+	b := bundleOf(t, FormatV3, chainOf(3, 3, 3))
+	b.Entries[2].PrevHash = strings.Repeat("0", 96)
+	r := Verify(b, Options{})
+	if r.OK {
+		t.Fatalf("a version 3 entry with a foreign previous hash verified: %+v", r)
+	}
+}
