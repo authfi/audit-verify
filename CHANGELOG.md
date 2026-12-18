@@ -18,6 +18,12 @@ All notable changes to this verifier. It follows [Semantic Versioning](https://s
 
 ### Added
 
+- Hash version 3, the chain under SHA-384. An entry with `hash_version` 3 hashes `"v3"`, the version 2 fields in their
+  order and the outcome, with SHA-384, so its `entry_hash` is 96 hex digits. A bundle holding any version 3 entry says
+  `authfi.audit.proof.v3`; version 1 and 2 bundles are unchanged and a tape that runs 1, 2 and 3 in order verifies. A
+  verifier older than this one refuses a version 3 bundle by its format. Versions still never decrease, now across all
+  three. The report gains `V3Entries`; `verify.EntryHashV3` is the new hash. Readers must take this release before any
+  writer emits version 3.
 - Hybrid chain heads (`authfi-hybrid-v1`). A head may carry a `hybrid` member holding two more signatures over the same
   position, Ed25519 and ML-DSA-65, tied to the head's own signature, the algorithm list and the keys by a canonical
   (RFC 8785) structure and signed over `"authfi-hybrid-v1" 0x00 "audit-head" 0x00 S` (ML-DSA-65 context

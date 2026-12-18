@@ -5,13 +5,14 @@
 //
 //	entry_hash  = hex(sha256(prev_hash US id US actor US action US resource US recorded_at US metadata))                     version 1
 //	entry_hash  = hex(sha256("v2" US prev_hash US id US actor US action US resource US recorded_at US metadata US outcome))  version 2
+//	entry_hash  = hex(sha384("v3" US prev_hash US id US actor US action US resource US recorded_at US metadata US outcome))  version 3
 //	head signed = "authfi.audit.chain-head.v1" LF tenant LF seq LF entry_hash, with Ed25519
 //	receipt     = JWS compact, typ "authfi-receipt+jwt", Ed25519 over base64url(header) "." base64url(payload)
 //
 // US is the byte 0x1F, LF is 0x0A. recorded_at, metadata and outcome are the exact strings in the bundle; outcome is
 // empty when the event has none. An entry names its hash version in hash_version (absent means 1). Versions never
-// decrease along a tape: version 1 entries come first, version 2 from the switch on, and a version 1 entry after a
-// version 2 one is refused. Version 2 covers the outcome (success, denied, refused, failed, observed); a version 1
+// decrease along a tape: version 1 entries come first, then version 2, then version 3, and an entry of a lower version
+// after a higher one is refused. Version 3 is version 2 under SHA-384, so its entry_hash is 96 hex digits. Version 2 covers the outcome (success, denied, refused, failed, observed); a version 1
 // entry's outcome is not covered by its hash, and the report says how many entries are of each version. The
 // receipt checks are in receipt.go.
 //
@@ -31,6 +32,7 @@ package verify
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -44,8 +46,12 @@ import (
 // with only version 1 entries says Format, so a verifier that predates version 2 still reads it.
 const Format = "authfi.audit.proof.v1"
 
-// FormatV2 names a bundle that holds at least one hash version 2 entry.
+// FormatV2 names a bundle that holds at least one hash version 2 entry and none of version 3.
 const FormatV2 = "authfi.audit.proof.v2"
+
+// FormatV3 names a bundle that holds at least one hash version 3 entry. A verifier that predates version 3 refuses it by
+// its format and never reads a hash it cannot recompute.
+const FormatV3 = "authfi.audit.proof.v3"
 
 // The hash versions of a chain entry.
 const (
@@ -53,6 +59,8 @@ const (
 	HashV1 = 1
 	// HashV2 also hashes the event's outcome.
 	HashV2 = 2
+	// HashV3 is HashV2 under SHA-384 and the "v3" tag.
+	HashV3 = 3
 )
 
 // HeadPrefix names what a signed chain head says, and versions it. The message has newlines, so it can
@@ -77,10 +85,10 @@ type Entry struct {
 	Resource   string `json:"resource"`
 	RecordedAt string `json:"recorded_at"`
 	Metadata   string `json:"metadata,omitempty"`
-	// HashVersion is how EntryHash was made: HashV1 or HashV2. Absent means HashV1.
+	// HashVersion is how EntryHash was made: HashV1, HashV2 or HashV3. Absent means HashV1.
 	HashVersion int `json:"hash_version,omitempty"`
 	// Outcome is what happened to the event (success, denied, refused, failed, observed), empty when it has none. It is
-	// covered by the hash of a HashV2 entry only.
+	// covered by the hash of a HashV2 or HashV3 entry only.
 	Outcome string `json:"outcome,omitempty"`
 }
 
@@ -189,9 +197,9 @@ type Report struct {
 	Backfilled int
 	// Unsigned is how many entries come after SignedTo. They are linked but nothing vouches for them yet.
 	Unsigned int64
-	// V1Entries and V2Entries are how many entries use each hash version. A version 1 hash does not cover the entry's
-	// outcome, so an outcome on a version 1 entry is as the bundle's maker stated it and no check vouches for it.
-	V1Entries, V2Entries int
+	// V1Entries, V2Entries and V3Entries are how many entries use each hash version. A version 1 hash does not cover the
+	// entry's outcome, so an outcome on a version 1 entry is as the bundle's maker stated it and no check vouches for it.
+	V1Entries, V2Entries, V3Entries int
 	// ChainStartsAtGenesis is true when the first entry has no predecessor. When false, older entries were
 	// removed by retention or are outside this window.
 	ChainStartsAtGenesis bool
@@ -239,6 +247,24 @@ func EntryHash(prev, id, actor, action, resource, recordedAt string, metadata []
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// EntryHashV3 is the chain's hash of one event under hash version 3: the fields of EntryHashV2 under the tag "v3", hashed
+// with SHA-384 and written as 96 hex digits. The unit separator keeps the fields apart exactly as in version 2.
+func EntryHashV3(prev, id, actor, action, resource, recordedAt string, metadata []byte, outcome string) string {
+	const us = "\x1f"
+	h := sha512.New384()
+	h.Write([]byte("v3"))
+	h.Write([]byte(us + prev))
+	h.Write([]byte(us + id))
+	h.Write([]byte(us + actor))
+	h.Write([]byte(us + action))
+	h.Write([]byte(us + resource))
+	h.Write([]byte(us + recordedAt))
+	h.Write([]byte(us))
+	h.Write(metadata)
+	h.Write([]byte(us + outcome))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // EntryHashV2 is the chain's hash of one event under hash version 2: the version tag, then the fields of EntryHash in
 // the same order, then the outcome ("" when the event has none). Metadata is JSON, which cannot hold a raw US byte, and
 // the outcome is lowercase letters and underscores, so the last US separates them without ambiguity.
@@ -280,15 +306,15 @@ func Verify(b Bundle, o Options) Report {
 		r.Notes = append(r.Notes, "the maker of this bundle says: "+n)
 	}
 
-	if b.Format != Format && b.Format != FormatV2 {
-		fail("the bundle's format is %q, this verifier reads %q and %q", b.Format, Format, FormatV2)
+	if b.Format != Format && b.Format != FormatV2 && b.Format != FormatV3 {
+		fail("the bundle's format is %q, this verifier reads %q, %q and %q", b.Format, Format, FormatV2, FormatV3)
 	}
 	if b.TenantID == "" {
 		fail("the bundle names no tenant")
 	}
 
 	bySeq := make(map[int64]string, len(b.Entries))
-	switchedAt := int64(0) // the position of the first version 2 entry; 0 until one is seen
+	sw := hashSwitch{} // the newest hash version seen so far and where it began
 	for i, e := range b.Entries {
 		if i == 0 {
 			r.FromSeq = e.Seq
@@ -302,7 +328,7 @@ func Verify(b Bundle, o Options) Report {
 				fail("position %d does not link to the one before it", e.Seq)
 			}
 		}
-		checkEntryHash(e, b.Format, &switchedAt, &r, fail)
+		checkEntryHash(e, b.Format, &sw, &r, fail)
 		bySeq[e.Seq] = e.EntryHash
 		r.ToSeq = e.Seq
 	}
@@ -370,8 +396,8 @@ func Verify(b Bundle, o Options) Report {
 	} else {
 		r.Unsigned = r.ToSeq - r.SignedTo
 	}
-	if r.V1Entries > 0 && r.V2Entries > 0 {
-		r.Notes = append(r.Notes, fmt.Sprintf("%d entries use hash version 1 and %d use version 2: an outcome is covered by the hash only from position %d", r.V1Entries, r.V2Entries, switchedAt))
+	if r.V1Entries > 0 && r.V2Entries+r.V3Entries > 0 {
+		r.Notes = append(r.Notes, fmt.Sprintf("%d entries use hash version 1 and %d use a later version: an outcome is covered by the hash only from position %d", r.V1Entries, r.V2Entries+r.V3Entries, sw.outcomeFrom))
 	} else if r.V1Entries > 0 {
 		r.Notes = append(r.Notes, fmt.Sprintf("%d entries use hash version 1, which does not cover an entry's outcome", r.V1Entries))
 	}
@@ -422,38 +448,60 @@ func Verify(b Bundle, o Options) Report {
 	return r
 }
 
-// checkEntryHash recomputes one entry's hash under the version it names. Versions never decrease: the first version 2
-// entry is the switch, and a version 1 entry after it is a downgrade. A bundle in the version 1 format holds no
-// version 2 entry.
-func checkEntryHash(e Entry, format string, switchedAt *int64, r *Report, fail func(string, ...any)) {
+// hashSwitch tracks the newest hash version seen along a chain, where it began, and where the outcome began to be covered.
+type hashSwitch struct {
+	version     int
+	at          int64
+	outcomeFrom int64
+}
+
+// checkEntryHash recomputes one entry's hash under the version it names. Versions never decrease: the first entry of a
+// higher version is the switch, and an entry of a lower version after it is a downgrade. A bundle in the version 1 format
+// holds no version 2 or 3 entry, and one in the version 2 format holds no version 3 entry.
+func checkEntryHash(e Entry, format string, sw *hashSwitch, r *Report, fail func(string, ...any)) {
 	if err := hashInputsAreUnambiguous(e); err != nil {
 		fail("position %d: %v", e.Seq, err)
 		return
 	}
-	switch e.version() {
+	v := e.version()
+	if v < HashV1 || v > HashV3 {
+		fail("position %d names hash version %d, which this verifier does not know", e.Seq, e.HashVersion)
+		return
+	}
+	if v < sw.version {
+		fail("position %d uses hash version %d after version %d began at position %d: a downgrade", e.Seq, v, sw.version, sw.at)
+		return
+	}
+	if v > sw.version {
+		sw.version, sw.at = v, e.Seq
+		if v >= HashV2 && sw.outcomeFrom == 0 {
+			sw.outcomeFrom = e.Seq
+		}
+	}
+	switch v {
 	case HashV1:
 		r.V1Entries++
-		if *switchedAt != 0 {
-			fail("position %d uses hash version 1 after version 2 began at position %d: a downgrade", e.Seq, *switchedAt)
-			return
-		}
 		if got := EntryHash(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata)); got != e.EntryHash {
 			fail("position %d says something other than what was hashed: the entry was changed", e.Seq)
 		}
 	case HashV2:
 		r.V2Entries++
-		if *switchedAt == 0 {
-			*switchedAt = e.Seq
-		}
-		if format != FormatV2 {
+		if format != FormatV2 && format != FormatV3 {
 			fail("position %d is hash version 2, but the bundle's format is %q, not %q", e.Seq, format, FormatV2)
 			return
 		}
 		if got := EntryHashV2(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata), e.Outcome); got != e.EntryHash {
 			fail("position %d: the entry or its outcome was altered after it was hashed (hash version 2)", e.Seq)
 		}
-	default:
-		fail("position %d names hash version %d, which this verifier does not know", e.Seq, e.HashVersion)
+	case HashV3:
+		r.V3Entries++
+		if format != FormatV3 {
+			fail("position %d is hash version 3, but the bundle's format is %q, not %q", e.Seq, format, FormatV3)
+			return
+		}
+		if got := EntryHashV3(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata), e.Outcome); got != e.EntryHash {
+			fail("position %d: the entry or its outcome was altered after it was hashed (hash version 3)", e.Seq)
+		}
 	}
 }
 
