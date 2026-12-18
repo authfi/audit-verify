@@ -16,7 +16,10 @@ func chainOf(versions ...int) []Entry {
 		seq := int64(i + 1)
 		e := Entry{Seq: seq, PrevHash: prev, ID: "id-" + strconv.FormatInt(seq, 10), Actor: "alice", Action: "access.refused",
 			Resource: "user:alice", RecordedAt: "2026-10-30T10:00:00.123456Z", Metadata: `{"ip": "10.0.0.1"}`}
-		if v == HashV2 {
+		if v == HashV3 {
+			e.HashVersion, e.Outcome = HashV3, words[i%len(words)]
+			e.EntryHash = EntryHashV3(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata), e.Outcome)
+		} else if v == HashV2 {
 			e.HashVersion, e.Outcome = HashV2, words[i%len(words)]
 			e.EntryHash = EntryHashV2(e.PrevHash, e.ID, e.Actor, e.Action, e.Resource, e.RecordedAt, []byte(e.Metadata), e.Outcome)
 		} else {
@@ -90,8 +93,8 @@ func TestRelabellingAVersion2EntryAsVersion1IsFound(t *testing.T) {
 
 func TestAnUnknownHashVersionIsRefused(t *testing.T) {
 	b := bundleOf(t, FormatV2, chainOf(2, 2))
-	b.Entries[1].HashVersion = 3
-	wantFailure(t, Verify(b, Options{}), "names hash version 3")
+	b.Entries[1].HashVersion = 4
+	wantFailure(t, Verify(b, Options{}), "names hash version 4")
 }
 
 func TestAVersion2EntryInAVersion1BundleIsRefused(t *testing.T) {

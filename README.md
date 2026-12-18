@@ -98,6 +98,7 @@ The tape, head and receipt formats use only Ed25519, SHA-256 and JSON. `vectors/
 ```text
 entry_hash  = hex(sha256(prev_hash US id US actor US action US resource US recorded_at US metadata))                     hash version 1
 entry_hash  = hex(sha256("v2" US prev_hash US id US actor US action US resource US recorded_at US metadata US outcome))  hash version 2
+entry_hash  = hex(sha384("v3" US prev_hash US id US actor US action US resource US recorded_at US metadata US outcome))  hash version 3
 head signed = "authfi.audit.chain-head.v1" LF tenant LF seq LF entry_hash, with Ed25519
 ```
 
@@ -106,10 +107,11 @@ bundle; `outcome` is empty when the event has none.
 
 An entry says how its hash was made in `hash_version` (absent means 1). Version 2 covers the event's outcome
 (`success`, `denied`, `refused`, `failed` or `observed`), so changing it breaks the entry's hash. Versions never
-decrease along a tape: version 1 entries come first, version 2 from the switch on, and a version 1 entry after a
-version 2 one is refused. The report counts the entries of each version, and an outcome on a version 1 entry is
+decrease along a tape: version 1 entries come first, then version 2, then version 3, and an entry of a lower version
+after a higher one is refused. Version 3 is version 2 under SHA-384, so its `entry_hash` is 96 hex digits. The report counts the entries of each version, and an outcome on a version 1 entry is
 stated by the bundle's maker without a hash behind it. A bundle's `format` field is `authfi.audit.proof.v1` when
-every entry is version 1 and `authfi.audit.proof.v2` when any entry is version 2. A signature is base64url without
+every entry is version 1, `authfi.audit.proof.v2` when any entry is version 2 and none is version 3, and
+`authfi.audit.proof.v3` when any entry is version 3. A signature is base64url without
 padding.
 
 ## Decision receipts
